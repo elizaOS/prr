@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fetchedAtIso": "2026-11-16T06:18:00.300Z",
+  "fetchedAtIso": "2026-11-23T06:16:40.788Z",
   "recommendedRefreshDays": 7,
   "sources": [
     {
@@ -15,7 +15,7 @@
       "url": "https://developers.openai.com/api/docs/models/all",
       "ok": true,
       "httpStatus": 200,
-      "idCount": 127
+      "idCount": 130
     }
   ],
   "providers": {
@@ -120,12 +120,14 @@
         "gpt-6",
         "gpt-6-astra",
         "gpt-6-cyber",
-        "gpt-6-family",
         "gpt-6-luna",
         "gpt-6-sol",
         "gpt-6.1",
         "gpt-6.1-sol",
         "gpt-6.1-terra",
+        "gpt-6.2",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
         "gpt-audio",
         "gpt-audio-1.5",
         "gpt-audio-mini",
@@ -143,6 +145,7 @@
         "gpt-image-2.6-sunburst",
         "gpt-live",
         "gpt-live-1",
+        "gpt-live-1.1",
         "gpt-live-transcribe",
         "gpt-oss-120b",
         "gpt-oss-20b",
@@ -253,9 +256,11 @@
       "gpt6.1": "gpt-6.1",
       "gpt6.1sol": "gpt-6.1-sol",
       "gpt6.1terra": "gpt-6.1-terra",
+      "gpt6.2": "gpt-6.2",
+      "gpt6.2astra": "gpt-6.2-astra",
+      "gpt6.2sol": "gpt-6.2-sol",
       "gpt6astra": "gpt-6-astra",
       "gpt6cyber": "gpt-6-cyber",
-      "gpt6family": "gpt-6-family",
       "gpt6luna": "gpt-6-luna",
       "gpt6sol": "gpt-6-sol",
       "gptaudio": "gpt-audio",
@@ -275,6 +280,7 @@
       "gptimage2.6sunburst": "gpt-image-2.6-sunburst",
       "gptlive": "gpt-live",
       "gptlive1": "gpt-live-1",
+      "gptlive1.1": "gpt-live-1.1",
       "gptlivetranscribe": "gpt-live-transcribe",
       "gptoss120b": "gpt-oss-120b",
       "gptoss20b": "gpt-oss-20b",
