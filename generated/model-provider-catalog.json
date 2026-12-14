@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fetchedAtIso": "2026-12-07T06:17:29.189Z",
+  "fetchedAtIso": "2026-12-14T06:19:49.659Z",
   "recommendedRefreshDays": 7,
   "sources": [
     {
@@ -15,7 +15,7 @@
       "url": "https://developers.openai.com/api/docs/models/all",
       "ok": true,
       "httpStatus": 200,
-      "idCount": 130
+      "idCount": 133
     }
   ],
   "providers": {
@@ -134,6 +134,8 @@
         "gpt-6.2",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
+        "gpt-6.3",
+        "gpt-6.3-astra",
         "gpt-audio",
         "gpt-audio-1.5",
         "gpt-audio-mini",
@@ -153,6 +155,7 @@
         "gpt-live-1",
         "gpt-live-1.1",
         "gpt-live-transcribe",
+        "gpt-live-with-audio-understanding",
         "gpt-oss-120b",
         "gpt-oss-20b",
         "gpt-realtime",
@@ -265,6 +268,8 @@
       "gpt6.2": "gpt-6.2",
       "gpt6.2astra": "gpt-6.2-astra",
       "gpt6.2sol": "gpt-6.2-sol",
+      "gpt6.3": "gpt-6.3",
+      "gpt6.3astra": "gpt-6.3-astra",
       "gpt6astra": "gpt-6-astra",
       "gpt6cyber": "gpt-6-cyber",
       "gpt6luna": "gpt-6-luna",
@@ -288,6 +293,7 @@
       "gptlive1": "gpt-live-1",
       "gptlive1.1": "gpt-live-1.1",
       "gptlivetranscribe": "gpt-live-transcribe",
+      "gptlivewithaudiounderstanding": "gpt-live-with-audio-understanding",
       "gptoss120b": "gpt-oss-120b",
       "gptoss20b": "gpt-oss-20b",
       "gptrealtime": "gpt-realtime",
