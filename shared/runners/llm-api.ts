@@ -5,7 +5,7 @@ import type { Runner, RunnerResult, RunnerOptions, RunnerStatus } from './types.
 import { DEFAULT_MODEL_ROTATIONS } from './types.js';
 import chalk from 'chalk';
 import { debug, debugPrompt, debugPromptError, debugResponse, formatNumber } from '../logger.js';
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import {
   DEFAULT_ANTHROPIC_MODEL,
@@ -28,6 +28,20 @@ import {
 } from '../constants.js';
 import { getMaxFixPromptCharsForModel, getMaxElizacloudHardInputCeiling, lowerModelMaxPromptChars } from '../llm/model-context-limits.js';
 import { createElizaCloudOpenAIClient } from '../llm/elizacloud.js';
+import {
+  createAnthropicClient,
+  getAnthropicApiBaseUrl,
+  getAnthropicMaxOutputTokens,
+  getAnthropicCredential,
+  hasAnthropicCredential,
+  isCustomAnthropicGateway,
+  isExplicitAnthropicProvider,
+  postAnthropicMessages,
+  AnthropicHttpError,
+  getAnthropicHttpMaxRetries,
+  getAnthropicRetryBackoffMs,
+  isRetryableAnthropicFailure,
+} from '../llm/anthropic-gateway.js';
 import { createLmStudioOpenAIClient } from '../llm/lmstudio.js';
 import { createNvidiaCloudOpenAIClient } from '../llm/nvidiacloud.js';
 import { createOllamaOpenAIClient } from '../llm/ollama.js';
@@ -181,9 +195,11 @@ const COOLDOWN_MS = 180_000;
 // if the gateway layer times out later) trigger retry then rotation (errorType: 'timeout').
 
 function isServerError(error: unknown): boolean {
+  if (error instanceof AnthropicHttpError) return error.retryable && error.status !== 429;
   const status = (error as { status?: number })?.status;
   const msg = error instanceof Error ? error.message : String(error);
-  return status === 500 || /500|504|502|gateway.*timeout|deployment.*timeout/i.test(msg);
+  if (typeof status === 'number' && (status === 408 || (status >= 500 && status <= 599) || status === 524)) return true;
+  return /500|502|503|504|52[0-4]|529|gateway.*timeout|deployment.*timeout|timeout occurred|<!DOCTYPE html>/i.test(msg);
 }
 
 /** Extract response status, headers, and body from SDK/axios-style or OpenAI-style errors for debugging. */
@@ -232,7 +248,7 @@ function getEffectiveRequestUrl(
     case 'elizacloud':
       return `${ELIZACLOUD_API_BASE_URL}/chat/completions`;
     case 'anthropic':
-      return 'https://api.anthropic.com/v1/messages';
+      return `${getAnthropicApiBaseUrl()}/v1/messages`;
     case 'openai':
       return process.env.OPENAI_BASE_URL
         ? `${process.env.OPENAI_BASE_URL.replace(/\/$/, '')}/chat/completions`
@@ -277,8 +293,12 @@ function withRequestTimeout<T>(ms: number, fn: () => Promise<T>): Promise<T> {
 }
 
 async function with504Retry<T>(fn: () => Promise<T>, logContext?: string, timeoutMs: number = LLM_REQUEST_TIMEOUT_MS): Promise<T> {
+  // WHY Anthropic shares gateway helpers: fixer subprocess used MAX_504_RETRIES + short BACKOFF_MS and still dumped HTML.
+  const anthropic = logContext === 'anthropic';
+  const maxRetries = anthropic ? getAnthropicHttpMaxRetries() : MAX_504_RETRIES;
+  const backoff = anthropic ? getAnthropicRetryBackoffMs() : BACKOFF_MS;
   let lastError: unknown;
-  for (let attempt = 0; attempt <= MAX_504_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await withRequestTimeout(timeoutMs, fn);
     } catch (e) {
@@ -291,13 +311,25 @@ async function with504Retry<T>(fn: () => Promise<T>, logContext?: string, timeou
         throw e;
       }
       const isTimeout = e instanceof Error && /timeout/i.test(e.message);
-      const retryable = isServerError(e) || isTimeout;
-      if (attempt < MAX_504_RETRIES && retryable) {
-        const delayMs = BACKOFF_MS[attempt];
+      const retryable = (anthropic ? isRetryableAnthropicFailure(e) : isServerError(e) || isTimeout) &&
+        !(e instanceof Error && e.name === 'AbortError');
+      if (attempt < maxRetries && retryable) {
+        const delayMs =
+          e instanceof AnthropicHttpError && e.retryAfterMs != null
+            ? e.retryAfterMs
+            : backoff[attempt] ?? backoff[backoff.length - 1] ?? 10_000;
         const kind = isTimeout ? 'timeout' : 'server_error';
+        if (anthropic) {
+          const status = e instanceof AnthropicHttpError ? e.status : undefined;
+          console.warn(
+            chalk.yellow(
+              `Anthropic: transient ${status != null ? `HTTP ${formatNumber(status)}` : 'error'} — retry ${formatNumber(attempt + 1)}/${formatNumber(maxRetries)} in ${formatNumber(Math.round(delayMs / 1000))}s…`,
+            ),
+          );
+        }
         debug('Gateway/server error or timeout, retrying', {
           attempt: attempt + 1,
-          maxRetries: MAX_504_RETRIES,
+          maxRetries,
           delayMs,
           kind,
           ...(logContext ? { context: logContext } : {}),
@@ -309,17 +341,6 @@ async function with504Retry<T>(fn: () => Promise<T>, logContext?: string, timeou
     }
   }
   throw lastError;
-}
-
-/**
- * Anthropic model output token limits. Models that don't support 16k max_tokens
- * need a lower value or the API returns a 400 error.
- */
-function getAnthropicMaxTokens(model: string): number {
-  if (/claude-3-haiku|claude-3-sonnet|claude-3-opus/.test(model) && !/claude-3-5|claude-3\.5/.test(model)) {
-    return 4096;
-  }
-  return 16000;
 }
 
 export class LLMAPIRunner implements Runner {
@@ -371,12 +392,21 @@ export class LLMAPIRunner implements Runner {
       }
       return false;
     }
+    // WHY explicit anthropic: do not fall through to ELIZACLOUD_API_KEY.
+    if (isExplicitAnthropicProvider(prrLlm)) {
+      if (hasAnthropicCredential()) {
+        this._provider = 'anthropic';
+        this.provider = 'anthropic';
+        return true;
+      }
+      return false;
+    }
     if (process.env.ELIZACLOUD_API_KEY) {
       this._provider = 'elizacloud';
       this.provider = 'elizacloud';
       return true;
     }
-    if (process.env.ANTHROPIC_API_KEY) {
+    if (hasAnthropicCredential()) {
       this._provider = 'anthropic';
       this.provider = 'anthropic';
       return true;
@@ -411,7 +441,7 @@ export class LLMAPIRunner implements Runner {
     const hasOllama = prrLlm === 'ollama';
     const hasLmstudio = prrLlm === 'lmstudio';
     const hasElizaCloud = !!process.env.ELIZACLOUD_API_KEY;
-    const hasAnthropic = !!process.env.ANTHROPIC_API_KEY;
+    const hasAnthropic = hasAnthropicCredential();
     const hasOpenAI = !!process.env.OPENAI_API_KEY;
     const hasOpenRouter = !!process.env.OPENROUTER_API_KEY;
     const hasNvidia = !!(process.env.NVIDIA_API_KEY?.trim() || process.env.NVIDIA_CLOUD_API_KEY?.trim());
@@ -441,9 +471,18 @@ export class LLMAPIRunner implements Runner {
           'PRR_LLM_PROVIDER is nvidiacloud but neither NVIDIA_API_KEY nor NVIDIA_CLOUD_API_KEY is set. Set a key or choose a different PRR_LLM_PROVIDER.',
       };
     }
+    if (isExplicitAnthropicProvider(prrLlm) && !hasAnthropic) {
+      return {
+        installed: true,
+        ready: false,
+        error:
+          'PRR_LLM_PROVIDER is anthropic but ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY is not set. Set a key or choose a different PRR_LLM_PROVIDER.',
+      };
+    }
 
     const explicitOpenrouter = prrLlm === 'openrouter' && hasOpenRouter;
     const explicitNvidia = prrLlm === 'nvidiacloud' && hasNvidia;
+    const explicitAnthropic = isExplicitAnthropicProvider(prrLlm) && hasAnthropic;
     this._provider = hasOllama
       ? 'ollama'
       : hasLmstudio
@@ -452,15 +491,17 @@ export class LLMAPIRunner implements Runner {
           ? 'openrouter'
           : explicitNvidia
             ? 'nvidiacloud'
-            : hasElizaCloud
-              ? 'elizacloud'
-              : hasAnthropic
-                ? 'anthropic'
-                : hasOpenAI
-                  ? 'openai'
-                  : hasOpenRouter
-                    ? 'openrouter'
-                    : 'nvidiacloud';
+            : explicitAnthropic
+              ? 'anthropic'
+              : hasElizaCloud
+                ? 'elizacloud'
+                : hasAnthropic
+                  ? 'anthropic'
+                  : hasOpenAI
+                    ? 'openai'
+                    : hasOpenRouter
+                      ? 'openrouter'
+                      : 'nvidiacloud';
     this.provider = this._provider;
 
     // ElizaCloud: use static list (owner/model IDs). OpenAI/Anthropic: supportedModels
@@ -474,7 +515,9 @@ export class LLMAPIRunner implements Runner {
       this._provider === 'elizacloud'
         ? 'ElizaCloud Gateway'
         : this._provider === 'anthropic'
-          ? 'Anthropic Claude'
+          ? isCustomAnthropicGateway()
+            ? 'Anthropic (custom gateway)'
+            : 'Anthropic Claude'
           : this._provider === 'openai'
             ? 'OpenAI GPT'
             : this._provider === 'openrouter'
@@ -516,10 +559,15 @@ export class LLMAPIRunner implements Runner {
       this.provider = 'nvidiacloud';
       return;
     }
+    if (isExplicitAnthropicProvider(prrLlm) && hasAnthropicCredential()) {
+      this._provider = 'anthropic';
+      this.provider = 'anthropic';
+      return;
+    }
     if (process.env.ELIZACLOUD_API_KEY) {
       this._provider = 'elizacloud';
       this.provider = 'elizacloud';
-    } else if (process.env.ANTHROPIC_API_KEY) {
+    } else if (hasAnthropicCredential()) {
       this._provider = 'anthropic';
       this.provider = 'anthropic';
     } else if (process.env.OPENAI_API_KEY) {
@@ -537,8 +585,8 @@ export class LLMAPIRunner implements Runner {
   private getClient(): { anthropic?: Anthropic; openai?: OpenAI } {
     this.ensureProvider(); // Explicitly select provider before creating client
     
-    if (this.provider === 'anthropic' && !this.anthropic) {
-      this.anthropic = new Anthropic();
+    if (this.provider === 'anthropic' && !this.anthropic && !isCustomAnthropicGateway()) {
+      this.anthropic = createAnthropicClient(getAnthropicCredential() ?? '');
     }
     if (this.provider === 'elizacloud' && !this.openai) {
       this.openai = createElizaCloudOpenAIClient(process.env.ELIZACLOUD_API_KEY!);
@@ -731,33 +779,52 @@ Working directory: ${workdir}`;
     try {
       let response: string;
 
-      if (this.provider === 'anthropic' && anthropic) {
+      if (this.provider === 'anthropic') {
         const model = options?.model || DEFAULT_ANTHROPIC_MODEL;
         debug('Calling Anthropic API', { model, timeoutMs: requestTimeoutMs });
         
         console.log(`\n🧠 Calling ${model} (timeout ${Math.round(requestTimeoutMs / 1000)}s)...\n`);
 
-        const maxTokens = getAnthropicMaxTokens(model);
-        const result = await with504Retry(
-          () => anthropic.messages.create({
-            model,
-            max_tokens: maxTokens,
-            system: systemPrompt,
-            messages: [{ role: 'user', content: enrichedPrompt }],
-          }),
-          'anthropic',
-          requestTimeoutMs
-        );
+        const maxTokens = getAnthropicMaxOutputTokens(model);
+        if (isCustomAnthropicGateway() || !anthropic) {
+          const token = getAnthropicCredential();
+          if (!token) throw new Error('Missing ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY');
+          const http = await with504Retry(
+            () => postAnthropicMessages({
+              token,
+              body: {
+                model,
+                max_tokens: maxTokens,
+                system: systemPrompt,
+                messages: [{ role: 'user', content: enrichedPrompt }],
+              },
+            }),
+            'anthropic',
+            requestTimeoutMs
+          );
+          response = http.content;
+        } else {
+          const result = await with504Retry(
+            () => anthropic.messages.create({
+              model,
+              max_tokens: maxTokens,
+              system: systemPrompt,
+              messages: [{ role: 'user', content: enrichedPrompt }],
+            }),
+            'anthropic',
+            requestTimeoutMs
+          );
 
-        response = result.content
-          .filter((block): block is Anthropic.TextBlock => block.type === 'text')
-          .map(block => block.text)
-          .join('\n');
+          response = result.content
+            .filter((block): block is Anthropic.TextBlock => block.type === 'text')
+            .map(block => block.text)
+            .join('\n');
 
-        debug('Anthropic response received', { 
-          inputTokens: result.usage.input_tokens,
-          outputTokens: result.usage.output_tokens,
-        });
+          debug('Anthropic response received', { 
+            inputTokens: result.usage.input_tokens,
+            outputTokens: result.usage.output_tokens,
+          });
+        }
       } else if (
         (this.provider === 'elizacloud' ||
           this.provider === 'openai' ||

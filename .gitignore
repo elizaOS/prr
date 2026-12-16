@@ -8,6 +8,10 @@ dist/
 .env
 .env.local
 
+# GitHub App private keys (never commit)
+auth/*.pem
+*.private-key.pem
+
 # IDE
 .vscode/
 .idea/
@@ -29,17 +33,33 @@ prompts.log
 debug.log
 split-exec-output.log
 split-exec-prompts.log
+merge-plan-output.log
+merge-plan-prompts.log
+merge-exec-output.log
+merge-exec-prompts.log
 split-plan-output.log
 split-plan-prompts.log
 story-output.log
 story-prompts.log
+review-output.log
+review-prompts.log
+review-issues-output.log
+review-issues-prompts.log
+plan-merges-output.log
+plan-merges-prompts.log
+do-merges-output.log
+do-merges-prompts.log
 
 # Pill / audit artifacts
 pill-output.md
 pill-summary.md
 
-# Repo-specific split plans (often from another repo)
+# Repo-specific split / merge plans (often from another repo)
 .split-plan.md
+.merge-plan.md
+.plan-merges.md
+.issues-audit.md
+.sniff.md
 
 # split-exec clone and cherry-pick workdir
 .split-exec-workdir/

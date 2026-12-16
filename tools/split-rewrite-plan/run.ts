@@ -13,6 +13,8 @@ import { loadConfig } from '../../shared/config.js';
 import { debug, formatNumber } from '../../shared/logger.js';
 import { stringify as stringifyYaml } from 'yaml';
 import type { Config } from '../../shared/config.js';
+import { bindGithubAuth } from '../../shared/github/resolve-token.js';
+import { GITHUB_AUTH_NEEDS } from '../../shared/github/app-permissions.js';
 import type { SplitRewritePlanOptions } from './cli.js';
 import type { RewritePlan, RewritePlanSplit } from '../split-exec/rewrite-plan.js';
 
@@ -136,6 +138,13 @@ export async function runSplitRewritePlan(
   spinner.start('Parsing group plan...');
   const plan: ParsedPlan = parsePlanFile(planPath);
   spinner.succeed(`Plan: ${plan.splits.length} splits (${plan.sourceBranch} → ${plan.targetBranch})`);
+
+  await bindGithubAuth(config, {
+    owner: plan.owner,
+    repo: plan.repo,
+    needs: GITHUB_AUTH_NEEDS.splitExec,
+    toolLabel: 'split-rewrite-plan',
+  });
 
   const workdir = options.workdir ?? join(process.cwd(), '.split-rewrite-plan-workdir');
   const cloneUrl = `https://github.com/${plan.owner}/${plan.repo}.git`;

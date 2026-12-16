@@ -8,11 +8,16 @@
     "prr": "./dist/tools/prr/index.js",
     "pill": "./dist/tools/pill/index.js",
     "split-exec": "./dist/tools/split-exec/index.js",
+    "merge-plan": "./dist/tools/merge-plan/index.js",
+    "merge-exec": "./dist/tools/merge-exec/index.js",
     "split-plan": "./dist/tools/split-plan/index.js",
     "split-rewrite-plan": "./dist/tools/split-rewrite-plan/index.js",
     "story": "./dist/tools/story/index.js",
     "contributor-sheet": "./dist/tools/contributor-sheet/index.js",
-    "eval": "./dist/tools/eval/index.js"
+    "eval": "./dist/tools/eval/index.js",
+    "do-merges": "./dist/tools/do-merges/index.js",
+    "plan-merges": "./dist/tools/plan-merges/index.js",
+    "review": "./dist/tools/review/index.js"
   },
   "scripts": {
     "build": "tsc",
@@ -25,7 +30,8 @@
     "test:elizacloud": "echo 'No test-elizacloud script; set ELIZACLOUD_API_KEY and run pill or prr'",
     "eval": "node dist/tools/eval/index.js",
     "lint:workflows": "actionlint .github/workflows/",
-    "update-model-catalog": "tsx tools/model-catalog/fetch-provider-catalog.ts"
+    "update-model-catalog": "tsx tools/model-catalog/fetch-provider-catalog.ts",
+    "github-app-token": "tsx auth/mint-installation-token.ts"
   },
   "keywords": [
     "github",

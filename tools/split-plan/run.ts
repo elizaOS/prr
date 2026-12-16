@@ -6,7 +6,7 @@ import ora from 'ora';
 import type { Config } from '../../shared/config.js';
 import type { SplitPlanOptions } from './cli.js';
 import type { PRInfo } from '../prr/github/types.js';
-import { GitHubAPI } from '../prr/github/api.js';
+import { githubApiForConfig } from '../prr/github/api.js';
 import { parsePRUrl } from '../prr/github/types.js';
 import { getCheapModelForProvider, LLMClient } from '../prr/llm/client.js';
 import { getMaxElizacloudLlmCompleteInputChars } from '../prr/llm/model-context-limits.js';
@@ -184,7 +184,7 @@ export async function runSplitPlan(
   config: Config,
   options: SplitPlanOptions
 ): Promise<string> {
-  const github = new GitHubAPI(config.githubToken);
+  const github = githubApiForConfig(config);
   const spinner = ora();
 
   const { owner, repo, number } = parsePRUrl(prUrl);

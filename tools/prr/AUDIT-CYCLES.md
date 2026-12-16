@@ -1,6 +1,6 @@
 # Audit cycles
 
-**Last updated:** 2026-04-14 · **Recorded cycles:** 82 · **Historical (legacy):** 4
+**Last updated:** 2026-09-16 · **Recorded cycles:** 95 · **Historical (legacy):** 4
 
 Single audit log for output.log, prompts.log, and code changes. Use it to spot recurring patterns and avoid flip-flopping.
 
@@ -37,6 +37,7 @@ These themes have appeared in multiple cycles. When auditing, check whether they
 | **Fix-in-test vs production** | 15 | Review says "fix mocks in tests" / "root cause in tests" but TARGET FILE(S) only lists production file → fixer edits production (no-op or workaround) or tries test file and is blocked. Guard: when review body indicates fix-in-test, add co-located test file to allowed paths so fixer can edit it. |
 | **Canonical path propagation / rename targets** | 19, 20 | Early phases resolve basename/truncated review paths, but later cleanup/commit/reporting paths still use raw fragments or extension words like `test.ts` → successful fixes crash on `git add`/hashing or the real rename target is blocked as disallowed. Guard: use canonical primary path everywhere after issue creation; infer explicit rename destinations for filename-review issues. |
 | **Hidden target file / lesson contamination** | 21 | Review comment is attached to implementation file, but the actual bug is in a test/import caller file that is not directly named in TARGET FILE(S). The fixer says "wrong file" repeatedly, while unrelated same-file lessons muddy the prompt. Guard: infer likely hidden test targets from the review text and scope lessons to the issue, not merely the file. |
+| **Empty Anthropic desire/cluster** | 83, 84, 86, 87, 88, 89, 90, 91 | HTTP 200 + empty text + `outputTokens` at 8,192. Guard: **throw** `EmptyLlmBodyError`; desire **and cluster** **halve cap** until N=1 (default cluster pack **12**). No KEEP/CLOSE after splits → not leftover-LEAVE. SSE still keeps only `text_delta`. |
 
 ---
 
@@ -163,6 +164,231 @@ Copy the block below for each new cycle.
 ---
 
 ## Recorded cycles
+
+### Cycle 95 — 2026-09-16 (GitHub App auth follow-up)
+
+**Artifacts audited:** Optional GitHub App implementation (clone URL, Octokit remint, permission matrix, credential detection). No PRR fixer workdir.
+
+**Findings:**
+- **High:** Clone/fetch/`ls-remote` used `https://<token>@` — `ghs_` prompts for a password.
+- **Medium:** Live token getter did not remint before Octokit/GraphQL; split-exec dry-run cloned without `contents:read`.
+- **Low:** `metadata` in needs could false-fail; App mode could trip on `auth/*.pem`; PAT path silent; 404 said “GitHub App” not slug.
+
+**Improvements implemented:** `buildHttpsGitAuthUrl` on clone/fetch/ls-remote; `githubApiForConfig` remints; `splitExecDry` has `contents:read`; drop `metadata` from needs; explicit PEM env for App mode; PAT log line; 404 includes App slug. Tests: `tests/git-push-auth-url.test.ts`, `tests/github-app-token.test.ts`, `tests/github-app-permissions.test.ts`.
+
+**Flip-flop check:** N — PAT-only still works; App still preferred when creds are explicit.
+
+**Notes:** No clone workdir / no “already verified” files. Spot-check N/A.
+
+---
+
+### Cycle 94 — 2026-09-17 (review --issues --dry-run --limit 800)
+
+**Artifacts audited:** `/root/prr/log` (console), `.issues-audit.md`, `review-output.log`, `review-prompts.log` (49 PROMPT / 49 RESPONSE, no ERROR / `emptyBody`). No PR sniff. No PRR clone workdir.
+
+**Findings:**
+- **None high.** **800 of 809** scored (`keep 722`, `already_resolved 69`, `out_of_spec 9`, `needs_human 0`). Cycle 93 gates held: **#30042 keep** (related **#30936** OPEN PR), **#31385 keep** (closer **#31330** OPEN draft), **#31432 keep** (related **#31330** OPEN). **#20732 keep** (closer **#30820** still OPEN).
+- **Low (ops):** `--limit 800` still drops **9** newest-after-cap issues (809 listed).
+- **Low (glance):** Some `already_resolved` cards are still large programs with merged slices (**#30123** Bettina, **#17072**, **#30375** vs parent **#29918**). Gate is this-card tracker + closers + related OPEN **PRs** only — glance before bulk-close.
+
+**Improvements implemented:** Audit-only.
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir. Spot-checked GitHub: **#31542 MERGED** (`merged_at` 2026-09-16, matches **#31530** already_resolved); **#30936 OPEN**; **#31330 OPEN** draft; **#30820 OPEN**.
+
+---
+
+### Cycle 93 — 2026-09-16 (issue-audit omit fill + related OPEN PR gate)
+
+**Artifacts audited:** Cycle 92 findings (`#31385` omit, `#30042` / `#30936`). No new fixer workdir.
+
+**Findings:**
+- **Medium (code):** LLM-omitted issue-audit rows stayed `needs_human` even with an OPEN GraphQL closer.
+- **Medium (code):** `already_resolved` ignored related OPEN PRs that are not GraphQL closers.
+
+**Improvements implemented:** `canMarkAlreadyResolved` / `applyResolvedGate` take related summaries; related OPEN PR demotes resolved. `fillOmittedIssueAudit` → `keep` on OPEN closer or related OPEN PR; never invents `already_resolved`. Prompt related lines include state (`#30936 (pr OPEN)`). Tests: `tests/review-issue-resolved.test.ts`, `tests/review-issue-audit.test.ts`.
+
+**Flip-flop check:** N — still one-way (demote only); omit still cannot become resolved.
+
+**Notes:** No clone workdir. Cycle 92 GitHub spot-check stands: **#31385** closer **#31330 OPEN**; **#30936 OPEN**.
+
+---
+
+### Cycle 92 — 2026-09-16 (review --issues --dry-run, default --limit 80)
+
+**Artifacts audited:** `/root/prr/log` (console), `.issues-audit.md`, `/root/prr/review-prompts.log` (compile + 5 issue-audit batches, **no** `emptyBody`). No PR sniff. No PRR clone workdir.
+
+**Findings:**
+- **None high.** **80 of 763** scored (`keep 59`, `already_resolved 19`, `out_of_spec 1` `#27163`, `needs_human 1`). No empty Anthropic bodies. Terminal + `.issues-audit.md` match.
+- **Medium (ops):** Default **`--limit 80`** again — not the full queue. Cycle 90 used `--limit 0` (755). This command omitted `--limit 0` / `run-full-dry.sh`.
+- **Medium:** **#31385** `needs_human` = “Batch issue audit omitted this issue” despite a successful batch (row is in the prompt). GitHub: closer **#31330 OPEN** — should have been `keep` (in-flight), not omitted. Fail-closed omit, not a false resolved.
+- **Low:** **#30042** `already_resolved` (`#30043` MERGED). Related **#30936** is an **OPEN** PR (not listed as a closer). Gate is GraphQL closers only; glance before closing **#30042**.
+
+**Improvements implemented:** Audit-only.
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir. Spot-checked GitHub: **#31433**, **#31469** **MERGED**; **#31385** still **OPEN**; **#30936** **OPEN**.
+
+---
+
+### Cycle 91 — 2026-09-15 (cluster pack/halve like desire)
+
+**Artifacts audited:** Cycle 90 (225-PR cluster empty). No new fixer workdir.
+
+**Findings:**
+- **High (prior):** Clustering was one POST; **162k** input emptied at 8k out.
+
+**Improvements implemented:** `clusterPrsWithLlm` packs **≤12** PRs (`PRR_REVIEW_CLUSTER_BATCH`), halves on empty/524 until N=1, merges KEEP/CLOSE chunks, leftover-fills omitted. No KEEP/CLOSE → still refuse leftover-LEAVE. Tests: **`tests/plan-merges-cluster.test.ts`**.
+
+**Flip-flop check:** N — fail closed unchanged; cross-chunk dupes can be missed (safer than all-LEAVE).
+
+**Notes:** No clone workdir. Spot-check N/A.
+
+---
+
+### Cycle 90 — 2026-09-15 (run-full-dry.sh elizaos/eliza, LIMIT 0, FORCE=0)
+
+**Artifacts audited:** `/root/prr/log` (console), `.issues-audit.md`, `.sniff.md`, `review-issues-prompts.log`, `review-prompts.log`. Disk `.plan-merges.md` still **Sep 9**. No PRR clone workdir.
+
+**Findings:**
+- **None high on issue audit.** **755/755** scored (`keep 682`, `already_resolved 67`, `out_of_spec 5`, `needs_human 1` `#22934`). No `emptyBody` on issue-audit batches. Script copied `review-issues-*.log` then sniff overwrote `review-*.log` as designed.
+- **None high on desire (full repo).** **333/333** PRs. Related **209/333**. Halve-cap fired once: **15** PRs empty (`outputTokens: 8192`) → cap **7**; then **`needs_human: 1`** (`#30533`). Dial compiled for stacked bases `fix/25518-…` and `feat/22904-…` (real open PRs **#29048**, **#28965**).
+- **High (cluster):** **225** desired, one POST `emptyBody`, **162,258** input tokens, **8,192** out. Fail-closed; **do not do-merges**. Stale `.plan-merges.md` is not this run.
+- **Medium:** Registry still split: **#31434 desired** (no issue) vs **#31417 / #31079 / #29769** would-close. **#29711** would-close for `codex/` branch even though it closes **#29710**.
+- **Medium (gate):** **#30375** `already_resolved` “despite parent epic **#29918**” — tracker is labels/body on **this** card, not related epic. **#30123** Bettina MVP (`enhancement` only, two MERGED closers) marked resolved; body is still a multi-journey product program.
+- **Low:** **#31432** closer **#31433** is MERGED (spot-check); issue still OPEN. Mechanical gate OK. **`--post` 107** not-desired is mostly “no issue / test/ branch name” — glance, do not bulk-close.
+
+**Improvements implemented:** Audit-only. Follow-up: cluster pack/halve like desire (same as 88–89).
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir. Spot-checked GitHub: **#31433**, **#31426**, **#30138/#30146**, **#30417** all **MERGED**; **#30820** still **OPEN** so **#20732** keep is right; **#30123** labels `enhancement` only.
+
+---
+
+### Cycle 89 — 2026-09-15 (review sniff: elizaos/eliza --dry-run --force)
+
+**Artifacts audited:** `/root/prr/log` (console), `/root/prr/review-output.log`, `/root/prr/review-prompts.log` (11 PROMPT / 10 RESPONSE / 1 ERROR), `.sniff.md`. Disk `.plan-merges.md` is **Sep 9** leftover (this run did not rewrite). No PRR clone workdir.
+
+**Findings:**
+- **None high on desire.** Dial compiled `develop` + `main`. Desire scored **78 + 2** with **`needs_human: 0`**, **`error: 0`**. Related issues **68/80**. No empty desire batches (no split/halve in this log). Terminal + `.sniff.md` list **10** not-desired.
+- **High (cluster, same as 88):** `phase: plan-merges` slug **#0011** `emptyBody: true`, **`outputTokens: 8192`**, **50,692** input chars, **70** desired PRs. Fail-closed: no leftover-LEAVE write. **Do not `do-merges`.** Stale `.plan-merges.md` on disk is from Cycle 86-era KEEP/CLOSE numbers — ignore it.
+- **Medium:** Registry twins **#31434 desired** vs **#31417 would-close**. Spot-check: both add a third-party registry plugin, neither has an issue; **#31417** targets **`main`**. Dial applied “mechanical / no issue needed” vs “consumer-visible / issue required” inconsistently.
+- **Medium:** **#31364** would-close for no open issue. GitHub body is follow-through on **merged** `#31312` / `#31313` with tests — related-issue inference does not treat that as linkage.
+
+**Improvements implemented:** Audit-only. Follow-up unchanged: **cluster** must pack/halve like desire.
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir / no “already verified” files. Spot-checked GitHub: **#31417** open, no Closes, base **main**; **#31434** open, no issue, base **develop**, kept; **#31364** open, cites merged **#31312/#31313**, not an Issue.
+
+---
+
+### Cycle 88 — 2026-09-09 (review sniff: elizaos/eliza --dry-run --force, split-on-empty)
+
+**Artifacts audited:** `/root/prr/log` (console), `.sniff.md`. No leftover `.plan-merges.md` write. No PRR clone workdir (metadata sniff).
+
+**Findings:**
+- **None high on desire.** Empty body on **13**, **14**, then **7** PRs; binary split recovered. **`needs_human: 1`** (`#30533` omitted) vs Cycle 86 **45**. Related issues **48/80**. Terminal wrote **`.sniff.md`** and listed **23** not-desired. **Do not `--post` until a human glances those 23.**
+- **High (cluster):** One **56-PR** clustering POST emptied; run **correctly refused leftover-LEAVE**. No dupe CLOSE. Follow-up: cluster must pack/halve like desire, not one giant prompt.
+- **Medium (ops):** Log text is **`Splitting to 7 + 6`** (per-chunk recurse). Current source **halves the pack cap** for remaining batches (`Halving and retrying`). This run still tried **14** after a **13** empty.
+
+**Improvements implemented:** Audit-only (split + no leftover-LEAVE already in the tree this log used). Adaptive cap is in source, not this log.
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir. Spot-checked console vs `.sniff.md`: **23** not-desired match (lead `#30953` coverage-only / `#30951`). **`#30533`** is the only omit (`registry: add @rh4cpu/plugin-rh4`).
+
+---
+
+### Cycle 87 — 2026-09-09 (empty LLM body → split, not leftover-LEAVE)
+
+**Artifacts audited:** Cycles 83–86 (empty desire/cluster). No new fixer workdir.
+
+**Findings:**
+- **High (prior):** Returning `""` on empty Anthropic body omitted whole desire batches and wrote leftover-LEAVE plans.
+- **Medium:** Retrying the **same** N after empty-at-cap would empty again (thinking burns `max_tokens`).
+
+**Improvements implemented:** Transport throws `EmptyLlmBodyError`. Desire and `--issues` **halve the pack cap and retry** until N=1 (same path as 524; later batches keep the smaller cap). **n=1** retries once then omits. Sniff clustering catch: no leftover-LEAVE file. `clusterPrsWithLlm` still refuses empty content.
+
+**Flip-flop check:** N — fail closed vs silent omit / leftover plan; n>1 is split not same-size retry.
+
+**Notes:** No clone workdir (metadata path). Spot-check N/A — no “already verified” files.
+
+---
+
+### Cycle 86 — 2026-09-09 (review sniff: elizaos/eliza --dry-run --force)
+
+**Artifacts audited:** `/root/prr/log` (console), `/root/prr/review-output.log`, `/root/prr/review-prompts.log` (slugs **#0001–#0008**), `.plan-merges.md` (**27** leftover LEAVE). No `.sniff.md`. No PRR clone workdir (metadata sniff, no fixer).
+
+**Findings:**
+- **High:** Empty Anthropic body **worse than Cycle 84**. Desire **batches 5, 6, and 7** (prompts **#0005–#0007**, `emptyBody: true`, **`outputTokens: 8192`**) plus **clustering** (**#0008**, `phase: plan-merges`, 55k-char prompt). HTTP success, warn, `""` — **no split**. Console still **Desire scored (80 in 7 batches)** and **Wrote .plan-merges.md**. **`needs_human: 45`** = **43** omitted + scored-unsure **#30927** (registry naming) + **#30773** (lever). **`error: 0`**. **27** desired PRs each **LEAVE — not clustered**. **Do not `--post` or `do-merges`.**
+- **High (ops):** Terminal dumped the **markdown table** and the old footer (`Sniffed 80 PR(s); would close 8`). Source now writes **`.sniff.md`** and prints an action list; this run did not (no `Written to .sniff.md`). **WHY:** `bun run tools/review` can execute TS, but `npm run review` is **`dist/`**; this log matches the pre-console printer. Re-run from current `tools/review/index.ts` (or rebuild dist).
+- **Medium:** Flip vs Cycle 84 on no-issue tests: **#30629 / #30608 / #30654** **would-close** here (issue-required); Cycle 84 **kept** #30629 / #30608. Same dial, different batch luck / truncation. **#30609** closed for `codex/` branch prefix (named issue **#30606**).
+- **Low:** Related-issues still **36/80**. **#30927** scored (not omitted) as `needs_human` for registry + missing `feat/` prefix — that is a real dial gap, not empty-body.
+
+**Improvements implemented:** Audit-only. Console/file split already in tree (not exercised by this log). Follow-up: empty body at cap must retry/fail/split (Cycles 83–84, 86).
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir / no “already verified” rows. Spot-checked GitHub: **#20732** is an **open Issue**; desire **#30926 / #30820** as epic slices is consistent. **#30916** is an **open Issue** (title compact Settings back navigation) — matches **#30923** (this run omitted #30923 so the row is `needs_human`, not a scored keep).
+
+---
+
+### Cycle 85 — 2026-09-09 (review --issues: elizaos/eliza --dry-run)
+
+**Artifacts audited:** `/root/prr/log` (console), `/root/prr/review-output.log`, `/root/prr/review-prompts.log` (slugs **#0001–#0005**, `phase: issue-audit-batch`), `.issues-audit.md`. No PRR clone workdir (metadata issue audit, no fixer).
+
+**Findings:**
+- **None high.** All five desire-sized batches have non-empty RESPONSE bodies (unlike Cycle 83/84 sniff). **`needs_human: 0`**, **`out_of_spec: 0`**, **`error` not in the console** — 80/80 scored.
+- **Low:** Demoted **#24104** `keep` why is contradictory: prefix `partial delivery / tracker, not done` plus the LLM’s “satisfying already_resolved… not itself a tracker.” Gate is correct (`Parent tracker or epic: #23110` in the contribute template). The leftover LLM sentence is noise.
+- **Low:** **#18627** is `already_resolved` with label `merged-awaiting-acceptance` — mechanical gate is right (closer **#18641 MERGED**); still needs the human glance the terminal asks for. Issue remains **OPEN**.
+- **Low:** Queue is **80 of 820** (`--limit`). Terminal UX did what Cycle 84’s table dump did not: 15 close candidates first.
+
+**Improvements implemented:** Audit-only (console list + `.issues-audit.md` already shipped). Follow-up: when the gate demotes `already_resolved` → `keep`, replace the LLM why instead of prefixing it.
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir / no “already verified” file rows. Spot-checked GitHub for all 15 closers named in the log (**#29766, #30482, #18641, #30602, #30612, #30882, #17077, #30864, #30862, #30877, #30848, #30847, #30840, #30836, #30838**) — all **MERGED**. All 15 issue cards still **OPEN**. **#20732** keep — GraphQL closer **#30820 OPEN** (not merged). **#24104** keep — body has **Parent tracker**; labels `Agent` + `merged-awaiting-acceptance` (not epic/tracker/meta). **#17072** only closer **#17077 MERGED**.
+
+---
+
+### Cycle 84 — 2026-09-09 (review sniff: elizaos/eliza --dry-run --force)
+
+**Artifacts audited:** `/root/prr/log` (console), `/root/prr/review-output.log`, `/root/prr/review-prompts.log` (slugs **#0001–#0008**), `.plan-merges.md` (**48** leftover LEAVE). No PRR clone workdir (metadata sniff, no fixer).
+
+**Findings:**
+- **High:** Same empty-body trap as **Cycle 83**. Desire **batch 5/7** (prompts **#0005**, 14 PRs **#30545–#30528**) and **clustering** (**#0008**, 91k-char prompt, `phase: plan-merges`) both **`emptyBody: true`**, **`outputTokens: 8192`**. HTTP success, warn, `""` — desire **does not split**. Console still **Desire scored (80 in 7 batches)** and **Wrote .plan-merges.md**. Report **`error: 0`**, **`needs_human: 15`** = 14 omitted + **#30773** lever. **48** desired PRs each **LEAVE — not clustered**. **Do not `--post` or `do-merges`.**
+- **Medium:** Related-issue inference still **36/80**. Desire=no vs yes on no-issue test/CI PRs still inconsistent (**#30629** keep vs **#30514**-class would-close) — same as Cycle 83.
+- **Low:** Dial was **cached** (no compile slug); seven desire batches are **#0001–#0007** (batch 5 = **#0005**, not **#0006** as in Cycle 83).
+
+**Improvements implemented:** Audit-only. Recurring-pattern row **Empty Anthropic desire/cluster**. Follow-up unchanged from Cycle 83: treat empty body at cap as retry/fail; do not write leftover-LEAVE as a successful plan.
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir / no “already verified” rows (sniff). Spot-checked GitHub: **#30923** cites issue **#30916** — `elizaos/eliza#30916` is an **open Issue** (`fix(ui): preserve compact Settings section back navigation`), not a PR. **#20732** is an **open Issue** (`[agent] Orchestrate durable manifest-v3 restore…`); **#30820** is a separate **open PR** (slice), matching the desire row that treats it as one epic slice.
+
+---
+
+### Cycle 83 — 2026-09-08 (review sniff: elizaos/eliza --dry-run --force)
+
+**Artifacts audited:** `/root/prr/log` (console), `/root/prr/review-output.log`, `/root/prr/review-prompts.log` (slugs **#0001–#0009**), `.plan-merges.md` (42 leftover LEAVE). No PRR clone workdir (metadata sniff, no fixer).
+
+**Findings:**
+- **High:** Empty Anthropic **HTTP success** is warn + return `""` (`llm-client-transport.ts`). Desire **batch 5/7** (prompts **#0006**, 14 PRs **#30545–#30528**) and **clustering** (**#0009**, 82k-char prompt) both logged **`emptyBody: true`** with **`outputTokens: 8192`** (hit `maxOutputTokens`). Desire omitted those 14 as `needs_human`; clustering wrote **42× LEAVE — not clustered**. `.plan-merges.md` looks successful. **Do not `--post` or `do-merges`.** SSE parser keeps only **`text_delta`** (`parseAnthropicMessagesSse`) — thinking/other blocks can consume the cap with empty visible text. Empty body does **not** throw, so desire **does not split**.
+- **Medium:** Report **`error: 0`** despite two empty LLM calls. Spinner still **“Desire scored (80 PRs in 7 batches)”** and **“Wrote .plan-merges.md”**.
+- **Medium:** Desire=no vs yes is inconsistent on **no-issue test/CI** PRs: **#30629 / #30608** kept (single-file repair); **#30514 / #30513 / #30515** would-close for missing issue. Dial linkage is working but over-closes the same class the model kept earlier in the queue.
+- **Low:** Related-issue inference ran (**36/80** linked). Batch 6’s 14 omitted PRs all had **`related_issues: (none found)`** in the prompt (omission hid likely no-issue closes, fail-closed).
+
+**Improvements implemented:** Audit-only. Noted empty-body / leftover-LEAVE operator trap in **DEVELOPMENT.md** (Review sniff). Follow-up: retry/fail/split on empty body when `outputTokens` is at cap; extract or budget thinking vs text; treat empty cluster as a failed plan (do not write leftover-only `.plan-merges.md` as success).
+
+**Flip-flop check:** N — audit-only.
+
+**Notes:** No fixer workdir / no “already verified” rows. Spot-checked related-issues vs GitHub: **#30923** `related_issues: #30916 (closes, OPEN)` — **https://github.com/elizaOS/eliza/issues/30916** is an **Issue** (same title as the digest), not a PR. **#20732** is a real open Issue (both **#30926** and **#30820** linked it). **#30888** `#206` from the branch was classified incidental — matches the WHY in the desire row.
+
+---
 
 ### Cycle 82 — 2026-04-14 (output.log: elizaOS/eliza#7008, workdir 84c7ad34)
 

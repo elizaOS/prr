@@ -5,7 +5,8 @@
  * expect **`max_tokens`**; ElizaCloud/OpenAI use **`max_completion_tokens`** — shared helper keeps pill aligned
  * with PRR transport and **`llm-api`** (**`shared/llm/openai-compat-chat-params.ts`**).
  */
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
+import { createAnthropicClient, getAnthropicApiBaseUrl, isCustomAnthropicGateway, postAnthropicMessages, getAnthropicMaxOutputTokens } from '../../../shared/llm/anthropic-gateway.js';
 import OpenAI from 'openai';
 import type { PillConfig } from '../types.js';
 import { openAiChatCompletionContentToString } from '../../../shared/llm/openai-chat-content.js';
@@ -24,7 +25,6 @@ import { debugPrompt, debugPromptError, debugResponse } from '../logger.js';
 
 const ELIZACLOUD_API_BASE_URL = 'https://elizacloud.ai/api/v1';
 
-const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const OPENAI_CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 
 /** Build a short, safe summary of the request body for error messages.
@@ -104,6 +104,7 @@ export class LLMClient {
   private provider: PillConfig['llmProvider'];
   private model: string;
   private anthropic: Anthropic | null = null;
+  private anthropicToken: string | null = null;
   private openai: OpenAI | null = null;
 
   constructor(config: PillConfig) {
@@ -111,7 +112,10 @@ export class LLMClient {
     this.model = config.auditModel;
     if (config.llmProvider === 'anthropic') {
       if (!config.anthropicApiKey) throw new Error('Anthropic API key required but not set');
-      this.anthropic = new Anthropic({ apiKey: config.anthropicApiKey });
+      this.anthropicToken = config.anthropicApiKey;
+      if (!isCustomAnthropicGateway()) {
+        this.anthropic = createAnthropicClient(config.anthropicApiKey);
+      }
     } else if (config.llmProvider === 'elizacloud') {
       if (!config.elizacloudApiKey) throw new Error('ElizaCloud API key required but not set');
       this.openai = createElizaCloudOpenAIClient(config.elizacloudApiKey);
@@ -172,7 +176,7 @@ export class LLMClient {
     );
     const requestUrl =
       this.provider === 'anthropic'
-        ? ANTHROPIC_MESSAGES_URL
+        ? `${getAnthropicApiBaseUrl()}/v1/messages`
         : this.provider === 'elizacloud'
           ? `${ELIZACLOUD_API_BASE_URL}/chat/completions`
           : this.provider === 'nvidiacloud'
@@ -253,8 +257,23 @@ export class LLMClient {
     systemPrompt?: string,
     model?: string
   ): Promise<LLMResponse> {
-    if (!this.anthropic) throw new Error('Anthropic client not initialized');
     const chosenModel = model ?? this.model;
+    if (isCustomAnthropicGateway()) {
+      const token = this.anthropicToken || '';
+      if (!token) throw new Error('Anthropic API key required but not set');
+      // Throws AnthropicHttpError (summarized HTML). WHY no 15s–60s loop here: pill chunks audits; PRR/review own that schedule.
+      const http = await postAnthropicMessages({
+        token,
+        body: {
+          model: chosenModel,
+          max_tokens: getAnthropicMaxOutputTokens(chosenModel),
+          system: systemPrompt ?? 'You are a helpful assistant.',
+          messages: [{ role: 'user', content: prompt }],
+        },
+      });
+      return { content: http.content, usage: http.usage };
+    }
+    if (!this.anthropic) throw new Error('Anthropic client not initialized');
     const response = await this.anthropic.messages.create({
       model: chosenModel,
       max_tokens: 16384,

@@ -2,6 +2,8 @@
 
 Welcome to the PRR documentation! This directory contains comprehensive guides and flowcharts explaining how the PR Resolver system works. We document **why** design choices were made (not just what) so you can revisit decisions and avoid regressions — see also the main [README](../README.md) philosophy.
 
+**GitHub App vs PAT:** operator setup and WHYs live in [README — GitHub App vs PAT](../README.md#github-app-vs-pat) and [DEVELOPMENT.md — GitHub App auth](../DEVELOPMENT.md#github-app-auth-operator). **WHY not a doc here:** auth is CLI env + mint, not a separate feature guide.
+
 ---
 
 ## 📚 Documentation Structure
@@ -555,6 +557,25 @@ If you find errors or want to improve documentation:
 │
 ├── 📁 tools/split-plan/          ← Split-plan tool
 │   ├── 📄 AUDIT-CYCLES.md        ← Split-plan audit log
+│   └── 📄 README.md
+│
+├── 📁 tools/pr-plan/             ← Shared planner flags (split-plan + merge-plan)
+│
+├── 📁 tools/merge-plan/          ← Merge-order planner (same flags as split-plan)
+│   └── 📄 README.md
+│
+├── 📁 tools/split-exec/          ← Execute split plan
+│
+├── 📁 tools/merge-exec/          ← Merge split PRs in plan order
+│   └── 📄 README.md
+│
+├── 📁 tools/plan-merges/         ← Cluster open PRs → .plan-merges.md (not merge-plan)
+│   └── 📄 README.md
+│
+├── 📁 tools/do-merges/           ← Execute .plan-merges.md (comment+close; not merge-exec)
+│   └── 📄 README.md
+│
+├── 📁 tools/review/              ← Sniff (desire + cluster), `--issues` cards, or findings review
 │   └── 📄 README.md
 │
 ├── 📁 tools/pill/                ← Pill tool (Program Improvement Log Looker)

@@ -15,6 +15,21 @@ export interface LLMResponse {
   };
 }
 
+/**
+ * HTTP success, no visible text (Cycles 83–86 sniff).
+ * WHY throw: returning "" omitted a whole desire batch as needs_human.
+ * WHY callers split instead of retrying the same N: empty + outputTokens at cap
+ * means thinking/decode ate the budget — same batch will empty again.
+ */
+export class EmptyLlmBodyError extends Error {
+  readonly outputTokens?: number;
+  constructor(message: string, opts?: { outputTokens?: number }) {
+    super(message);
+    this.name = 'EmptyLlmBodyError';
+    this.outputTokens = opts?.outputTokens;
+  }
+}
+
 export interface CompleteOptions {
   model?: string;
   /**
@@ -25,6 +40,11 @@ export interface CompleteOptions {
   max504Retries?: number;
   /** Optional phase label for prompts.log metadata (e.g. batch-verify, final-audit). Helps pill and auditors filter by step. */
   phase?: string;
+  /**
+   * Anthropic `max_tokens` for this call only.
+   * WHY sniff uses ~8k not 64k: desire output is short; a 64k ceiling can keep a CF proxy waiting until origin timeout (524).
+   */
+  maxOutputTokens?: number;
 }
 
 /**

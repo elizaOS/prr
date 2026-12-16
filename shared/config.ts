@@ -18,6 +18,11 @@ import {
   DEFAULT_OLLAMA_LLM_MODEL,
   DEFAULT_OPENROUTER_LLM_MODEL,
 } from './constants.js';
+import { githubCacheFieldsFromEnv } from './github-cache-options.js';
+import {
+  forceGithubPatAuth,
+  hasGithubAppCredentials,
+} from './github/app-installation-token.js';
 
 dotenv.config();
 
@@ -48,8 +53,21 @@ export function getNvidiaApiKeyFromEnv(): string | undefined {
  * Application configuration loaded from environment.
  */
 export interface Config {
-  /** GitHub personal access token with repo scope */
+  /**
+   * GitHub bearer token (PAT or live App installation token).
+   * After bindGithubAuth, this is a getter — not a frozen snapshot.
+   * WHY getter: ghs_ expires ~1h; Octokit must not keep the first mint.
+   */
   githubToken: string;
+  /** Live token (same as githubToken after bind). */
+  getGithubToken: () => string;
+  /** Set by bindGithubAuth. */
+  githubAuthMode?: 'pat' | 'app';
+  /**
+   * App mode: remint if within refresh window.
+   * WHY async: mint is HTTP; liveGithubToken stays sync for git/Octokit headers.
+   */
+  refreshGithubAppToken?: () => Promise<string>;
   /** LLM provider for analysis */
   llmProvider: LLMProvider;
   /** Model name/identifier for the LLM provider */
@@ -84,6 +102,13 @@ export interface Config {
   workdirBase: string;
   /** Extended thinking token budget for Anthropic */
   anthropicThinkingBudget?: number;
+  /**
+   * Optional GitHub REST/GraphQL getter cache directory (`PRR_GITHUB_CACHE_DIR`).
+   * WHY: Repeat sniff/review/prr reads of the same PR should not spend a rate-limit unit each run.
+   */
+  githubCacheDir?: string;
+  /** Max age for a cache hit in ms (`PRR_GITHUB_CACHE_NOT_OLDER_THAN`, e.g. 5m). */
+  githubCacheNotOlderThanMs?: number;
 }
 
 /**
@@ -141,7 +166,9 @@ const VALID_PROVIDERS: LLMProvider[] = [
  * trailing newlines (which cause 401s).
  *
  * Required environment variables:
- * - GITHUB_TOKEN: GitHub personal access token
+ * - GITHUB_TOKEN (PAT-only), **or** GITHUB_APP_CLIENT_ID / GITHUB_APP_ID plus PRIVATE_KEY or PRIVATE_KEY_PATH.
+ *   WHY GITHUB_TOKEN optional with App: bindGithubAuth mints after owner/repo is known.
+ *   WHY not require PATH when a pem exists under auth/: mode selection is explicit env; mint may still scan one pem.
  * - One LLM key for the chosen provider (see README / .env.example)
  *
  * Optional environment variables:
@@ -268,8 +295,27 @@ export function loadConfig(): Config {
     return t;
   };
 
+  const forcePat = forceGithubPatAuth();
+  const appCreds = hasGithubAppCredentials();
+  const pat = process.env.GITHUB_TOKEN?.trim() ?? '';
+  if (forcePat || !appCreds) {
+    if (!pat) {
+      throw new Error(
+        'Missing required environment variable: GITHUB_TOKEN (or set GITHUB_APP_CLIENT_ID / GITHUB_APP_ID and a private key)',
+      );
+    }
+  }
+
+  const initialToken = pat;
   const config: Config = {
-    githubToken: getEnvOrThrow('GITHUB_TOKEN'),
+    githubToken: initialToken,
+    getGithubToken: () => {
+      const live = config.githubToken;
+      if (!live) {
+        throw new Error('GitHub token not bound; call bindGithubAuth after parsing owner/repo');
+      }
+      return live;
+    },
     llmProvider,
     llmModel,
     verifierModel: optionalModel('PRR_VERIFIER_MODEL', verifierModelRaw),
@@ -278,13 +324,18 @@ export function loadConfig(): Config {
     defaultTool: validateTool(getEnvOrDefault('PRR_TOOL', 'auto')),
     workdirBase: join(homedir(), '.prr', 'work'),
     anthropicThinkingBudget: thinkingBudget,
+    ...githubCacheFieldsFromEnv(),
   };
 
   // Validate API key exists for chosen provider
   if (llmProvider === 'elizacloud') {
     config.elizacloudApiKey = getEnvOrThrow('ELIZACLOUD_API_KEY');
   } else if (llmProvider === 'anthropic') {
-    config.anthropicApiKey = getEnvOrThrow('ANTHROPIC_API_KEY');
+    const cred = process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
+    if (!cred) {
+      throw new Error('Missing ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY for PRR_LLM_PROVIDER=anthropic.');
+    }
+    config.anthropicApiKey = cred;
   } else if (llmProvider === 'openai') {
     config.openaiApiKey = getEnvOrThrow('OPENAI_API_KEY');
   } else if (llmProvider === 'nvidiacloud') {
@@ -317,7 +368,7 @@ export function loadConfig(): Config {
     if (v) config.openaiApiKey = v;
   }
   if (!config.anthropicApiKey) {
-    const v = process.env.ANTHROPIC_API_KEY?.trim();
+    const v = process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
     if (v) config.anthropicApiKey = v;
   }
   if (!config.nvidiaApiKey) {

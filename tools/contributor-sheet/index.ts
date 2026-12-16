@@ -6,6 +6,8 @@
  */
 import chalk from 'chalk';
 import { loadConfig } from '../../shared/config.js';
+import { bindGithubAuth } from '../../shared/github/resolve-token.js';
+import { GITHUB_AUTH_NEEDS } from '../../shared/github/app-permissions.js';
 import { initOutputLog, closeOutputLog, setVerbose, getOutputLogPath } from '../../shared/logger.js';
 import { createCLI, parseArgs } from './cli.js';
 import { parseRepoSpec, normalizeGithubLogin } from './parse-input.js';
@@ -50,6 +52,12 @@ async function main(): Promise<void> {
   let config;
   try {
     config = loadConfig();
+    await bindGithubAuth(config, {
+      owner,
+      repo,
+      needs: GITHUB_AUTH_NEEDS.repoRead,
+      toolLabel: 'contributor-sheet',
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(chalk.red('Error:'), msg);

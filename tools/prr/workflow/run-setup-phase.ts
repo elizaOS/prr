@@ -14,6 +14,7 @@
 import type { Ora } from 'ora';
 import { simpleGit, type SimpleGit } from 'simple-git';
 import type { Config } from '../../../shared/config.js';
+import { ensureFreshGithubToken } from '../../../shared/github/resolve-token.js';
 import type { CLIOptions } from '../cli.js';
 import type { PRInfo } from '../github/types.js';
 import type { GitHubAPI } from '../github/api.js';
@@ -93,6 +94,8 @@ export async function executeSetupPhase(
   /** Comments already fetched during CodeRabbit polling — avoids redundant API call */
   prefetchedComments?: ReviewComment[];
 }> {
+  await ensureFreshGithubToken(config, { owner, repo });
+
   // Check CodeRabbit status
   debugStep('CHECKING CODERABBIT STATUS');
   const crStatus = await ResolverProc.checkCodeRabbitStatus(github, owner, repo, number, prInfo.branch, prInfo.headSha, spinner, options.noWaitBot);

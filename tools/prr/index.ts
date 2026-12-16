@@ -14,17 +14,23 @@
 
 import chalk from 'chalk';
 import { loadConfig } from '../../shared/config.js';
+import { bindGithubAuth } from '../../shared/github/resolve-token.js';
+import { GITHUB_AUTH_NEEDS } from '../../shared/github/app-permissions.js';
 import { createCLI, parseArgs } from './cli.js';
 import {
   validateElizaCloudKey,
   fetchAvailableElizaCloudModels,
+  validateAnthropicKey,
   validateOpenAIKey,
   validateNvidiaCloudKey,
   validateOpenRouterKey,
   validateOllamaReachable,
   validateLmStudioReachable,
 } from './llm/client.js';
+import { applyCustomAnthropicGatewayCredentialEnv, isCustomAnthropicGateway } from '../../shared/llm/anthropic-gateway.js';
 import { ELIZACLOUD_FALLBACK_MODEL, getEffectiveElizacloudSkipModelIds, getEffectiveMaxConcurrentLLM } from '../../shared/constants.js';
+import { applyGithubCacheCliEnv } from './github/github-api-cache.js';
+import { parsePRUrl } from './github/types.js';
 import { PRResolver } from './resolver.js';
 import { printToolStatus, checkPrrUpdate, updateAllTools } from './upgrade.js';
 import { tidyAllLessons } from './state/lessons-prune.js';
@@ -128,6 +134,10 @@ async function main(): Promise<void> {
     // Parse CLI arguments
     const program = createCLI();
     const { prUrl, options } = parseArgs(program);
+    applyGithubCacheCliEnv({
+      dir: options.githubCacheDir,
+      notOlderThan: options.githubCacheNotOlderThan,
+    });
     setPillEnabled(options.pill);
 
     // Handle --check-tools mode (exit after showing status)
@@ -155,11 +165,24 @@ async function main(): Promise<void> {
 
     // Load configuration
     const config = loadConfig();
+    const { owner, repo } = parsePRUrl(prUrl);
+    await bindGithubAuth(config, {
+      owner,
+      repo,
+      needs: GITHUB_AUTH_NEEDS.prr,
+      toolLabel: 'prr',
+    });
+    applyCustomAnthropicGatewayCredentialEnv();
 
     // Ensure API keys from config are visible to child processes (e.g. Codex, llm-api).
     // WHY: Spawned fixers read OPENAI_API_KEY etc. from process.env; they don't have access to our config object.
     if (config.openaiApiKey) process.env.OPENAI_API_KEY = config.openaiApiKey;
-    if (config.anthropicApiKey) process.env.ANTHROPIC_API_KEY = config.anthropicApiKey;
+    if (isCustomAnthropicGateway()) {
+      if (config.anthropicApiKey) process.env.ANTHROPIC_AUTH_TOKEN = config.anthropicApiKey;
+      delete process.env.ANTHROPIC_API_KEY;
+    } else if (config.anthropicApiKey) {
+      process.env.ANTHROPIC_API_KEY = config.anthropicApiKey;
+    }
     if (config.elizacloudApiKey) process.env.ELIZACLOUD_API_KEY = config.elizacloudApiKey;
     if (config.nvidiaApiKey) {
       process.env.NVIDIA_API_KEY = config.nvidiaApiKey;
@@ -168,6 +191,10 @@ async function main(): Promise<void> {
     if (config.openrouterApiKey) process.env.OPENROUTER_API_KEY = config.openrouterApiKey;
     if (config.ollamaApiKey) process.env.OLLAMA_API_KEY = config.ollamaApiKey;
     if (config.lmstudioApiKey) process.env.LMSTUDIO_API_KEY = config.lmstudioApiKey;
+
+    if (config.llmProvider === 'anthropic' && config.anthropicApiKey) {
+      await validateAnthropicKey(config.anthropicApiKey);
+    }
 
     // Fail fast if OpenAI key is invalid (only when OpenAI is the active LLM provider)
     if (config.llmProvider === 'openai' && config.openaiApiKey) {

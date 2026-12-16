@@ -85,6 +85,8 @@ export interface CLIOptions {
   resolveThreads: boolean;
   /** Post 👀 on inline review comments while working each issue (default on; throttled). */
   threadWorkingReactions: boolean;
+  githubCacheDir?: string;
+  githubCacheNotOlderThan?: string;
 }
 
 export interface ParsedArgs {
@@ -191,6 +193,11 @@ export function createCLI(): Command {
     .option(
       '--no-thread-working-reactions',
       'Disable 👀 reactions (use on token-tight CI or when REST budget matters; same as PRR_THREAD_WORKING_REACTIONS=0)',
+    )
+    .option('--github-cache-dir <dir>', 'Enable GitHub getter cache in this directory (same as PRR_GITHUB_CACHE_DIR)')
+    .option(
+      '--github-cache-not-older-than <duration>',
+      'Max cache age (e.g. 5m, 1h, or milliseconds). Default 5m when the cache dir is set.',
     );
 
   return program;
@@ -304,6 +311,10 @@ export function parseArgs(program: Command): ParsedArgs {
         if (envT === '0' || envT === 'false' || envT === 'off') return false;
         return opts.threadWorkingReactions !== false;
       })(),
+      githubCacheDir: opts.githubCacheDir ? String(opts.githubCacheDir) : undefined,
+      githubCacheNotOlderThan: opts.githubCacheNotOlderThan
+        ? String(opts.githubCacheNotOlderThan)
+        : undefined,
     },
   };
 }

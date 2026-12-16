@@ -9,11 +9,20 @@ import {
   extractFullCommitShaFromText,
 } from './types.js';
 import { debug, formatNumber } from '../../../shared/logger.js';
+import type { Config } from '../../../shared/config.js';
+import { liveGithubToken } from '../../../shared/github/resolve-token.js';
+import { githubCacheOptionsFromConfig } from '../../../shared/github-cache-options.js';
 import { logGitHubApiFailure } from './github-api-errors.js';
 import { githubPrMergeableUnknown } from './pr-mergeable.js';
 import { deduplicateSameBotAcrossComments } from './issue-comment-dedup.js';
 import { normalizeReviewBotAuthorLabel } from './bot-author-normalize.js';
 import { isNonReviewContent } from './review-ingestion-filters.js';
+import {
+  GITHUB_API_GETTER_NAMES,
+  GitHubApiDiskCache,
+  githubCacheOptionsFromEnv,
+  type GitHubApiCacheOptions,
+} from './github-api-cache.js';
 
 // Static configuration for PR status / bot detection (allocated once, not per call)
 const REVIEW_BOT_CHECKS = new Set(['cursor bugbot']);
@@ -71,20 +80,112 @@ function isBotNoiseComment(body: string): boolean {
   return false;
 }
 
+/** Octokit request-log prints GET …/contents/… 404 when a guide file is absent — expected, not an error. */
+function isExpectedMissingContentsLog(msg: unknown): boolean {
+  const s = String(msg ?? '');
+  return /\s404\b/.test(s) && /\/contents\//.test(s);
+}
+
+export function githubApiForConfig(config: Config): GitHubAPI {
+  return new GitHubAPI(
+    liveGithubToken(config),
+    githubCacheOptionsFromConfig(config),
+    async () => {
+      // WHY await remint: liveGithubToken only reads cache; ghs_ expires ~1h.
+      await config.refreshGithubAppToken?.();
+    },
+  );
+}
+
 export class GitHubAPI {
   private octokit: Octokit;
   private graphqlWithAuth: typeof graphql;
   /** Memoized `GET /user` for thread-reply idempotency when PRR_BOT_LOGIN is unset. */
   private authenticatedLoginPromise: Promise<string | undefined> | undefined;
+  private readonly diskCache: GitHubApiDiskCache | undefined;
+  private readonly getToken: () => string;
+  private readonly refreshToken?: () => Promise<void>;
 
-  constructor(token: string) {
-    this.octokit = new Octokit({ auth: token });
-    this.graphqlWithAuth = graphql.defaults({
-      headers: {
-        authorization: `token ${token}`,
+  /**
+   * @param token Bearer string or live getter (App installation tokens expire).
+   * @param cache Pass options to enable the disk cache; `null` disables even if env is set;
+   *   omit to use `PRR_GITHUB_CACHE_DIR` / `PRR_GITHUB_CACHE_NOT_OLDER_THAN`.
+   * @param refreshToken Optional remint (App) before each REST/GraphQL call.
+   * WHY Proxy: Every getter in GITHUB_API_GETTER_NAMES shares one read-through without wrapping 20+ methods.
+   * WHY getter: Octokit/GraphQL must not snapshot a ghs_ at construct time.
+   * WHY refreshToken: getter is sync; mint is async — remint then read.
+   */
+  constructor(
+    token: string | (() => string),
+    cache?: GitHubApiCacheOptions | null,
+    refreshToken?: () => Promise<void>,
+  ) {
+    this.getToken = typeof token === 'function' ? token : () => token;
+    this.refreshToken = refreshToken;
+    this.octokit = new Octokit({
+      auth: this.getToken(),
+      log: {
+        debug: (msg: string) => debug(msg),
+        info: (msg: string) => {
+          if (isExpectedMissingContentsLog(msg)) return;
+          debug(msg);
+        },
+        warn: (msg: string) => {
+          if (isExpectedMissingContentsLog(msg)) return;
+          console.warn(msg);
+        },
+        error: (msg: string) => {
+          if (isExpectedMissingContentsLog(msg)) return;
+          console.error(msg);
+        },
       },
     });
+    this.octokit.hook?.wrap?.('request', async (request, options) => {
+      if (this.refreshToken) await this.refreshToken();
+      const headers = { ...options.headers, authorization: `token ${this.getToken()}` };
+      return request({ ...options, headers });
+    });
+    this.graphqlWithAuth = (async (query: string, options?: Record<string, unknown>) => {
+      if (this.refreshToken) await this.refreshToken();
+      const run = graphql.defaults({
+        headers: { authorization: `token ${this.getToken()}` },
+      });
+      return run(query, options);
+    }) as typeof graphql;
+    const resolved = cache === undefined ? githubCacheOptionsFromEnv() : cache ?? undefined;
+    this.diskCache = resolved ? new GitHubApiDiskCache(resolved) : undefined;
+    if (this.diskCache && resolved) {
+      debug('GitHub API disk cache enabled', {
+        dir: resolved.dir,
+        notOlderThanMs: resolved.notOlderThan,
+      });
+    }
     debug('GitHub API client initialized');
+    if (this.diskCache) {
+      return this.wrapGetters();
+    }
+  }
+
+  private cachedGet<T>(method: string, args: unknown[], fetch: () => Promise<T>): Promise<T> {
+    if (!this.diskCache) return fetch();
+    return this.diskCache.readThrough(method, args, fetch);
+  }
+
+  private wrapGetters(): GitHubAPI {
+    const target = this;
+    return new Proxy(target, {
+      get(obj, prop, receiver) {
+        const value = Reflect.get(obj, prop, receiver);
+        if (typeof prop !== 'string' || typeof value !== 'function') {
+          return value;
+        }
+        if (!GITHUB_API_GETTER_NAMES.has(prop)) {
+          return value.bind(obj);
+        }
+        return (...args: unknown[]) =>
+          obj.cachedGet(prop, args, () => (value as (...a: unknown[]) => Promise<unknown>).apply(receiver, args));
+      },
+    });
   }
 
   /**
@@ -837,7 +938,17 @@ export class GitHubAPI {
       }
       return null;
     } catch (error) {
-      // File might not exist
+      const status = (error as { status?: number }).status;
+      if (status !== 404) {
+        debug('getFileContent failed', {
+          owner,
+          repo,
+          branch,
+          path,
+          status,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       return null;
     }
   }
@@ -872,6 +983,58 @@ export class GitHubAPI {
         repo,
         prNumber,
         event,
+        bodyChars: body.length,
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * Submit a PR review with optional inline comments on the given commit.
+   * WHY commit_id: GitHub requires the head SHA for line comments; without it, inline anchors 422.
+   * WHY side RIGHT: findings refer to the new file from the PR diff, not the base.
+   */
+  async submitPullRequestReviewWithComments(params: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    commitId: string;
+    event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+    body: string;
+    comments: Array<{ path: string; line: number; body: string }>;
+  }): Promise<void> {
+    const { owner, repo, prNumber, commitId, event, body, comments } = params;
+    debug('Submitting PR review with comments', {
+      owner,
+      repo,
+      prNumber,
+      event,
+      commentCount: comments.length,
+      bodyLength: body.length,
+    });
+    try {
+      await this.octokit.pulls.createReview({
+        owner,
+        repo,
+        pull_number: prNumber,
+        commit_id: commitId,
+        event,
+        body,
+        comments: comments.map((c) => ({
+          path: c.path,
+          line: c.line,
+          side: 'RIGHT' as const,
+          body: c.body,
+        })),
+      });
+      debug('PR review with comments submitted');
+    } catch (err) {
+      logGitHubApiFailure('REST pulls.createReview (submitPullRequestReviewWithComments)', err, {
+        owner,
+        repo,
+        prNumber,
+        event,
+        commentCount: comments.length,
         bodyChars: body.length,
       });
       throw err;
@@ -1362,6 +1525,12 @@ export class GitHubAPI {
     branch: string;
     baseBranch: string;
     author: string;
+    headSha: string;
+    updatedAt: string;
+    draft: boolean;
+    additions: number;
+    deletions: number;
+    changedFiles: number;
   }>> {
     debug('Listing open PRs', { owner, repo, baseBranch: baseBranch ?? '(all)', excludePRNumber });
     const params: { owner: string; repo: string; state: 'open'; base?: string; per_page: number } = {
@@ -1372,18 +1541,300 @@ export class GitHubAPI {
     };
     if (baseBranch) params.base = baseBranch;
     const list = await this.octokit.paginate(this.octokit.pulls.list, params);
-    let result = list.map(pr => ({
-      number: pr.number,
-      title: pr.title,
-      body: pr.body ?? '',
-      branch: pr.head.ref,
-      baseBranch: pr.base.ref,
-      author: pr.user?.login ?? 'unknown',
-    }));
+    let result = list.map((pr) => {
+      const extra = pr as { additions?: number; deletions?: number; changed_files?: number };
+      return {
+        number: pr.number,
+        title: pr.title,
+        body: pr.body ?? '',
+        branch: pr.head.ref,
+        baseBranch: pr.base.ref,
+        author: pr.user?.login ?? 'unknown',
+        headSha: pr.head.sha,
+        updatedAt: pr.updated_at,
+        draft: Boolean(pr.draft),
+        additions: extra.additions ?? 0,
+        deletions: extra.deletions ?? 0,
+        changedFiles: extra.changed_files ?? 0,
+      };
+    });
     if (excludePRNumber != null) {
       result = result.filter(pr => pr.number !== excludePRNumber);
     }
     return result;
+  }
+
+  /**
+   * One issue card by number (open or closed). REST `issues.get` also returns PRs.
+   * WHY: `review owner/repo#n --issues` must not paginate every open issue, and closed cards
+   * still need body/labels for the tracker gate.
+   */
+  async getIssueCard(
+    owner: string,
+    repo: string,
+    number: number
+  ): Promise<{
+    kind: 'issue' | 'pr';
+    number: number;
+    title: string;
+    body: string;
+    labels: string[];
+    author: string;
+    updatedAt: string;
+    comments: number;
+    state: string;
+  } | null> {
+    debug('Fetching issue card', { owner, repo, number });
+    try {
+      const { data } = await this.octokit.issues.get({ owner, repo, issue_number: number });
+      const labels = (data.labels ?? [])
+        .map((l) => (typeof l === 'string' ? l : l.name ?? ''))
+        .filter(Boolean);
+      const kind = 'pull_request' in data && data.pull_request ? 'pr' : 'issue';
+      return {
+        kind,
+        number: data.number,
+        title: data.title,
+        body: data.body ?? '',
+        labels,
+        author: data.user?.login ?? 'unknown',
+        updatedAt: data.updated_at,
+        comments: data.comments ?? 0,
+        state: data.state,
+      };
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Open issue cards only (REST issues.listForRepo also returns PRs).
+   * WHY drop pull_request: sniff --issues must not score PRs as issues.
+   */
+  async getOpenIssues(
+    owner: string,
+    repo: string
+  ): Promise<
+    Array<{
+      number: number;
+      title: string;
+      body: string;
+      labels: string[];
+      author: string;
+      updatedAt: string;
+      comments: number;
+    }>
+  > {
+    debug('Listing open issues', { owner, repo });
+    const list = await this.octokit.paginate(this.octokit.issues.listForRepo, {
+      owner,
+      repo,
+      state: 'open',
+      sort: 'updated',
+      direction: 'desc',
+      per_page: 100,
+    });
+    return list
+      .filter((issue) => !('pull_request' in issue && issue.pull_request))
+      .map((issue) => ({
+        number: issue.number,
+        title: issue.title,
+        body: issue.body ?? '',
+        labels: (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name ?? '')).filter(Boolean),
+        author: issue.user?.login ?? 'unknown',
+        updatedAt: issue.updated_at,
+        comments: issue.comments ?? 0,
+      }));
+  }
+
+  /**
+   * PRs GitHub links as closing this issue (sidebar).
+   * WHY GraphQL: REST has no closedByPullRequestsReferences. Empty map on error so we cannot mark already_resolved.
+   */
+  async getClosingPullsForIssues(
+    owner: string,
+    repo: string,
+    issueNumbers: number[]
+  ): Promise<Map<number, Array<{ number: number; title: string; state: string; merged: boolean }>>> {
+    const out = new Map<number, Array<{ number: number; title: string; state: string; merged: boolean }>>();
+    const unique = [...new Set(issueNumbers.filter((n) => Number.isInteger(n) && n > 0))];
+    const chunkSize = 12;
+    type Closer = { number: number; title: string; state: string; merged: boolean };
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const fields = chunk
+        .map(
+          (_n, idx) =>
+            `i${idx}: issue(number: $n${idx}) { number closedByPullRequestsReferences(first: 20) { nodes { number title state merged } } }`
+        )
+        .join('\n');
+      const varDecls = ['$owner: String!', '$name: String!', ...chunk.map((_n, idx) => `$n${idx}: Int!`)].join(', ');
+      const query = `query(${varDecls}) { repository(owner: $owner, name: $name) { ${fields} } }`;
+      const variables: Record<string, string | number> = { owner, name: repo };
+      chunk.forEach((n, idx) => {
+        variables[`n${idx}`] = n;
+      });
+      try {
+        const res = await this.graphqlWithAuth<{
+          repository: Record<
+            string,
+            {
+              number?: number;
+              closedByPullRequestsReferences?: {
+                nodes?: Array<{
+                  number: number;
+                  title: string;
+                  state: string;
+                  merged?: boolean;
+                } | null> | null;
+              };
+            } | null
+          > | null;
+        }>(query, variables);
+        const repoNode = res.repository ?? {};
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const node = repoNode[`i${idx}`];
+          const issueNum = node?.number ?? chunk[idx]!;
+          const nodes = (node?.closedByPullRequestsReferences?.nodes ?? []).filter(
+            (x): x is { number: number; title: string; state: string; merged?: boolean } =>
+              !!x && typeof x.number === 'number'
+          );
+          const mapped: Closer[] = nodes.map((x) => ({
+            number: x.number,
+            title: x.title,
+            state: x.state,
+            merged: Boolean(x.merged),
+          }));
+          out.set(issueNum, mapped);
+        }
+      } catch (err) {
+        debug('getClosingPullsForIssues chunk failed', {
+          owner,
+          repo,
+          from: chunk[0],
+          msg: err instanceof Error ? err.message : String(err),
+        });
+        for (const n of chunk) {
+          if (!out.has(n)) out.set(n, []);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * GitHub auto-linked closing issues for each PR (sidebar "linked issues").
+   * WHY GraphQL: REST pulls.list has no closingIssuesReferences; sniff must not miss Fixes that GitHub already stored.
+   */
+  async getClosingIssuesForPulls(
+    owner: string,
+    repo: string,
+    prNumbers: number[]
+  ): Promise<Map<number, Array<{ number: number; title: string; state: string }>>> {
+    const out = new Map<number, Array<{ number: number; title: string; state: string }>>();
+    const unique = [...new Set(prNumbers.filter((n) => Number.isInteger(n) && n > 0))];
+    const chunkSize = 12;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const fields = chunk
+        .map(
+          (_n, idx) =>
+            `p${idx}: pullRequest(number: $n${idx}) { number closingIssuesReferences(first: 10) { nodes { number title state } } }`
+        )
+        .join('\n');
+      const varDecls = ['$owner: String!', '$name: String!', ...chunk.map((_n, idx) => `$n${idx}: Int!`)].join(', ');
+      const query = `query(${varDecls}) { repository(owner: $owner, name: $name) { ${fields} } }`;
+      const variables: Record<string, string | number> = { owner, name: repo };
+      chunk.forEach((n, idx) => {
+        variables[`n${idx}`] = n;
+      });
+      try {
+        const res = await this.graphqlWithAuth<{
+          repository: Record<
+            string,
+            {
+              number?: number;
+              closingIssuesReferences?: { nodes?: Array<{ number: number; title: string; state: string } | null> | null };
+            } | null
+          > | null;
+        }>(query, variables);
+        const repoNode = res.repository ?? {};
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const node = repoNode[`p${idx}`];
+          const prNum = node?.number ?? chunk[idx]!;
+          const nodes = (node?.closingIssuesReferences?.nodes ?? []).filter(
+            (x): x is { number: number; title: string; state: string } => !!x && typeof x.number === 'number'
+          );
+          out.set(prNum, nodes);
+        }
+      } catch (err) {
+        debug('getClosingIssuesForPulls chunk failed', {
+          owner,
+          repo,
+          from: chunk[0],
+          msg: err instanceof Error ? err.message : String(err),
+        });
+        for (const n of chunk) {
+          if (!out.has(n)) out.set(n, []);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Classify #N as Issue vs PullRequest (same number space on GitHub).
+   * WHY: `#30330` in a title is often a parent PR, not an issue card.
+   */
+  async getIssueOrPullSummaries(
+    owner: string,
+    repo: string,
+    numbers: number[]
+  ): Promise<Map<number, { kind: 'issue' | 'pr'; title: string; state?: string }>> {
+    const out = new Map<number, { kind: 'issue' | 'pr'; title: string; state?: string }>();
+    const unique = [...new Set(numbers.filter((n) => Number.isInteger(n) && n > 0))];
+    const chunkSize = 12;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const fields = chunk
+        .map(
+          (_n, idx) =>
+            `n${idx}: issueOrPullRequest(number: $n${idx}) { __typename ... on Issue { number title state } ... on PullRequest { number title state } }`
+        )
+        .join('\n');
+      const varDecls = ['$owner: String!', '$name: String!', ...chunk.map((_n, idx) => `$n${idx}: Int!`)].join(', ');
+      const query = `query(${varDecls}) { repository(owner: $owner, name: $name) { ${fields} } }`;
+      const variables: Record<string, string | number> = { owner, name: repo };
+      chunk.forEach((n, idx) => {
+        variables[`n${idx}`] = n;
+      });
+      try {
+        const res = await this.graphqlWithAuth<{
+          repository: Record<
+            string,
+            { __typename?: string; number?: number; title?: string; state?: string } | null
+          > | null;
+        }>(query, variables);
+        const repoNode = res.repository ?? {};
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const node = repoNode[`n${idx}`];
+          const num = node?.number ?? chunk[idx]!;
+          if (!node?.__typename || !node.title) continue;
+          const kind = node.__typename === 'PullRequest' ? 'pr' : 'issue';
+          out.set(num, { kind, title: node.title, state: node.state });
+        }
+      } catch (err) {
+        debug('getIssueOrPullSummaries chunk failed', {
+          owner,
+          repo,
+          from: chunk[0],
+          msg: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return out;
   }
 
   /**
@@ -1425,6 +1876,104 @@ export class GitHubAPI {
       body: body ?? '',
     });
     return { number: data.number, url: data.html_url ?? '' };
+  }
+
+  /**
+   * Find a PR whose head branch matches `headBranch` (same-repo head: `owner:branch`).
+   * WHY merge-exec: split-exec opens PRs by **New PR:** name; we look up by head ref, not by guessing numbers.
+   */
+  async findPullRequestByHead(
+    owner: string,
+    repo: string,
+    headBranch: string,
+    state: 'open' | 'closed' | 'all' = 'all'
+  ): Promise<{
+    number: number;
+    title: string;
+    htmlUrl: string;
+    state: string;
+    merged: boolean;
+    headRef: string;
+    baseRef: string;
+  } | null> {
+    debug('Finding PR by head branch', { owner, repo, headBranch, state });
+    const { data } = await this.octokit.pulls.list({
+      owner,
+      repo,
+      state,
+      head: `${owner}:${headBranch}`,
+      per_page: 10,
+    });
+    const pr = data[0];
+    if (!pr) return null;
+    return {
+      number: pr.number,
+      title: pr.title,
+      htmlUrl: pr.html_url ?? '',
+      state: pr.state,
+      merged: Boolean(pr.merged_at),
+      headRef: pr.head.ref,
+      baseRef: pr.base.ref,
+    };
+  }
+
+  /**
+   * Merge a pull request via GitHub (squash / merge / rebase).
+   * WHY merge-exec: GitHub enforces branch protection and mergeability; we do not merge locally then force-push base.
+   */
+  async mergePullRequest(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    mergeMethod: 'merge' | 'squash' | 'rebase'
+  ): Promise<{ merged: boolean; sha: string; message: string }> {
+    debug('Merging pull request', { owner, repo, pullNumber, mergeMethod });
+    const { data } = await this.octokit.pulls.merge({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      merge_method: mergeMethod,
+    });
+    return {
+      merged: data.merged,
+      sha: data.sha ?? '',
+      message: data.message ?? '',
+    };
+  }
+
+  /**
+   * Open/closed + current HEAD for plan-merges stale checks. Null if the PR is gone (404).
+   */
+  async getPullState(
+    owner: string,
+    repo: string,
+    pullNumber: number
+  ): Promise<{ state: string; headSha: string } | null> {
+    try {
+      const { data } = await this.octokit.pulls.get({
+        owner,
+        repo,
+        pull_number: pullNumber,
+      });
+      return { state: data.state, headSha: data.head.sha };
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Close a pull request without merging (e.g. original source PR after splits are merged).
+   */
+  async closePullRequest(owner: string, repo: string, pullNumber: number): Promise<void> {
+    debug('Closing pull request', { owner, repo, pullNumber });
+    await this.octokit.pulls.update({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      state: 'closed',
+    });
   }
 
   /**

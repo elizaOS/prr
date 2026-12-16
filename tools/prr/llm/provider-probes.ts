@@ -16,6 +16,7 @@ import { createLmStudioOpenAIClient } from '../../../shared/llm/lmstudio.js';
 import { createNvidiaCloudOpenAIClient } from '../../../shared/llm/nvidiacloud.js';
 import { createOllamaOpenAIClient } from '../../../shared/llm/ollama.js';
 import { createOpenRouterOpenAIClient } from '../../../shared/llm/openrouter.js';
+import { anthropicRequestHeaders, getAnthropicApiBaseUrl } from '../../../shared/llm/anthropic-gateway.js';
 import { getElizaCloudErrorContext, maskApiKey } from './error-helpers.js';
 
 /**
@@ -130,11 +131,13 @@ export async function validateOpenAIKey(apiKey: string): Promise<void> {
 
 /**
  * Fetch the list of model IDs available to the given Anthropic API key.
- * Uses GET https://api.anthropic.com/v1/models directly.
+ * Uses GET `{ANTHROPIC_BASE_URL}/v1/models` (default api.anthropic.com).
  *
  * WHY: Same reason as OpenAI - rotation lists may reference models the key
  * can't access (e.g. opus on a lower-tier plan). Validate once at startup
  * instead of discovering failures one retry at a time.
+ *
+ * WHY honor **`ANTHROPIC_BASE_URL`**: compatible proxies must list models on the same origin as chat.
  *
  * NOTE: Uses raw fetch because the @anthropic-ai/sdk@0.32.x doesn't have
  * the .models namespace yet. The endpoint is stable (documented at
@@ -143,6 +146,7 @@ export async function validateOpenAIKey(apiKey: string): Promise<void> {
  * Returns an empty set on error so callers can safely fall back.
  */
 export async function fetchAvailableAnthropicModels(apiKey: string): Promise<Set<string>> {
+  const base = getAnthropicApiBaseUrl();
   try {
     const ids = new Set<string>();
     let afterId: string | undefined;
@@ -155,7 +159,7 @@ export async function fetchAvailableAnthropicModels(apiKey: string): Promise<Set
         debug('Anthropic models pagination safety cap reached');
         break;
       }
-      const url = new URL('https://api.anthropic.com/v1/models');
+      const url = new URL(`${base}/v1/models`);
       url.searchParams.set('limit', '1000');
       if (afterId) {
         url.searchParams.set('after_id', afterId);
@@ -166,10 +170,7 @@ export async function fetchAvailableAnthropicModels(apiKey: string): Promise<Set
       let response: Response;
       try {
         response = await fetch(url.toString(), {
-          headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-          },
+          headers: anthropicRequestHeaders(apiKey),
           signal: controller.signal,
         });
       } finally {
@@ -180,34 +181,78 @@ export async function fetchAvailableAnthropicModels(apiKey: string): Promise<Set
         debug('Anthropic models API returned non-OK', {
           status: response.status,
           statusText: response.statusText,
+          base,
         });
         break;
       }
 
       const body = await response.json() as {
-        data: Array<{ id: string }>;
-        has_more: boolean;
+        data?: Array<{ id?: string }>;
+        has_more?: boolean;
       };
 
-      for (const model of body.data) {
-        ids.add(model.id);
+      const rows = Array.isArray(body.data) ? body.data : [];
+      for (const model of rows) {
+        if (model.id) ids.add(model.id);
       }
 
-      hasMore = body.has_more;
-      if (body.data.length > 0) {
-        afterId = body.data[body.data.length - 1].id;
+      // Official API paginates with has_more; pool/OpenAI-shaped lists often omit it.
+      hasMore = body.has_more === true;
+      if (hasMore && rows.length > 0 && rows[rows.length - 1]?.id) {
+        afterId = rows[rows.length - 1]!.id;
       } else {
         hasMore = false;
       }
     }
 
-    debug(`Fetched ${ids.size} available Anthropic models`);
+    debug(`Fetched ${ids.size} available Anthropic models`, { base });
     return ids;
   } catch (err) {
     debug('Failed to fetch Anthropic models list', {
       error: err instanceof Error ? err.message : String(err),
+      base,
     });
     return new Set(); // Empty = skip filtering, keep all models
+  }
+}
+
+/**
+ * Validate Anthropic (or Anthropic-compatible pool) API key via GET /v1/models.
+ * Throws on 401 so we fail fast instead of many 401s later.
+ */
+export async function validateAnthropicKey(apiKey: string): Promise<void> {
+  const key = apiKey?.trim();
+  if (!key) {
+    throw new Error('ANTHROPIC_API_KEY is empty. Set it in your .env file.');
+  }
+  const keyHint = maskApiKey(key);
+  const base = getAnthropicApiBaseUrl();
+  const requestURL = `${base}/v1/models`;
+  debug('Validating Anthropic API key', { requestURL, apiKey: keyHint });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  let response: Response;
+  try {
+    response = await fetch(requestURL, {
+      headers: anthropicRequestHeaders(key),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (response.status === 401) {
+    throw new Error(
+      `Anthropic API key was rejected (401 Unauthorized). ` +
+        `Request URL: ${requestURL}. API key: ${keyHint}. ` +
+        `Check ANTHROPIC_API_KEY (no extra spaces/newlines) and optional ANTHROPIC_BASE_URL.`,
+    );
+  }
+  if (!response.ok) {
+    debug('Anthropic key validation non-OK (not 401 — continuing)', {
+      status: response.status,
+      statusText: response.statusText,
+      requestURL,
+    });
   }
 }
 

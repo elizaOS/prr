@@ -10,7 +10,7 @@ import ora from 'ora';
 import { writeFileSync } from 'fs';
 import type { Config } from '../../shared/config.js';
 import type { StoryOptions } from './cli.js';
-import { GitHubAPI } from '../prr/github/api.js';
+import { githubApiForConfig } from '../prr/github/api.js';
 import { parsePRUrl, parseBranchSpec, parseRepoUrl, normalizeCompareBranch } from '../prr/github/types.js';
 import { LLMClient } from '../prr/llm/client.js';
 import { debug, formatNumber } from '../../shared/logger.js';
@@ -175,7 +175,7 @@ export async function runStory(
   config: Config,
   options: StoryOptions
 ): Promise<string> {
-  const github = new GitHubAPI(config.githubToken);
+  const github = githubApiForConfig(config);
   const llm = new LLMClient(config);
   const spinner = ora();
 

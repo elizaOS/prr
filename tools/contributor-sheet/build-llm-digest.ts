@@ -33,7 +33,7 @@ function prThreadBlock(r: AuthorPrRow): string {
   const d = r.details;
   if (!d) return '';
   const status = r.merged ? 'merged' : r.state === 'open' ? 'open' : 'closed_unmerged';
-  let s = `\n==== PR #${formatNumber(r.number)} | ${status} | +${formatNumber(d.additions)}/-${formatNumber(d.deletions)} | ${formatNumber(d.changedFiles)} files ====\n`;
+  let s = `\n==== PR #${r.number} | ${status} | +${formatNumber(d.additions)}/-${formatNumber(d.deletions)} | ${formatNumber(d.changedFiles)} files ====\n`;
   s += `Title: ${r.title}\n`;
   s += `Created: ${r.createdAt}  Updated: ${r.updatedAt}\n`;
   if (d.body) {

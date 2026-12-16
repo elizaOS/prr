@@ -150,6 +150,11 @@ export function parseRepoUrl(input: string): { owner: string; repo: string } | n
   return null;
 }
 
+/** Docs use `owner/repo` as a pattern; GitHub has no such repo — fail fast instead of a 404. */
+export function isDocsPlaceholderRepo(owner: string, repo: string): boolean {
+  return owner.toLowerCase() === 'owner' && repo.toLowerCase() === 'repo';
+}
+
 /**
  * Parse a branch spec (repo + branch). Returns null if input does not match.
  * Supports: owner/repo@branch, owner/repo:branch, https://github.com/owner/repo/tree/branch

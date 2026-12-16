@@ -11,6 +11,8 @@
  */
 import chalk from 'chalk';
 import { loadConfig } from '../../shared/config.js';
+import { bindGithubAuth, parseOwnerRepoFromCliInput } from '../../shared/github/resolve-token.js';
+import { GITHUB_AUTH_NEEDS } from '../../shared/github/app-permissions.js';
 import { initOutputLog, closeOutputLog, setVerbose, setPillEnabled, getOutputLogPath, getDebugLogDir } from '../../shared/logger.js';
 import { runPillAfterClosedLogs } from '../pill/after-close-logs.js';
 import { createCLI, parseArgs, type StoryParsedArgs } from './cli.js';
@@ -49,6 +51,18 @@ async function main(): Promise<void> {
   let config;
   try {
     config = loadConfig();
+    const spec = parseOwnerRepoFromCliInput(parsed.input);
+    if (!spec) {
+      throw new Error(
+        `Could not parse owner/repo from: ${parsed.input}. Set GITHUB_APP_INSTALL_REPO=owner/repo or pass a GitHub URL.`,
+      );
+    }
+    await bindGithubAuth(config, {
+      owner: spec.owner,
+      repo: spec.repo,
+      needs: GITHUB_AUTH_NEEDS.repoRead,
+      toolLabel: 'story',
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(chalk.red('Error:'), msg);

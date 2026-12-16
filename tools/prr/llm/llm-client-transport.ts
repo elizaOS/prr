@@ -14,6 +14,7 @@ import {
   getElizacloudServerErrorMaxRetries,
 } from '../../../shared/constants.js';
 import { acquireElizacloud, releaseElizacloud, notifyRateLimitHit } from '../../../shared/llm/rate-limit.js';
+import { isCustomAnthropicGateway, getAnthropicMaxOutputTokens, getAnthropicCredential, postAnthropicMessages, AnthropicHttpError, getAnthropicHttpMaxRetries, getAnthropicRetryBackoffMs, isRetryableAnthropicFailure } from '../../../shared/llm/anthropic-gateway.js';
 import { openAiChatCompletionContentToString } from '../../../shared/llm/openai-chat-content.js';
 /** WHY import: NVIDIA/OpenRouter need `max_tokens` on `chat.completions.create`; ElizaCloud/OpenAI use `max_completion_tokens`. */
 import { openAiCompatMaxOutputFields } from '../../../shared/llm/openai-compat-chat-params.js';
@@ -36,12 +37,15 @@ import {
 } from './error-helpers.js';
 import { isLikelyNonRetryableElizaCloudError } from '../../../shared/llm/elizacloud-retry-policy.js';
 import type { CompleteOptions, LLMResponse } from './llm-client-types.js';
+import { EmptyLlmBodyError } from './llm-client-types.js';
 
 export interface LlmTransportDeps {
   provider: LLMProvider;
   model: string;
   thinkingBudget?: number;
   anthropic?: Anthropic;
+  /** Used when skipping the official SDK (custom ANTHROPIC_BASE_URL). */
+  anthropicToken?: string;
   openai?: OpenAI;
   elizacloudKeyHint?: string;
   runAbortSignal: AbortSignal | null;
@@ -49,23 +53,18 @@ export interface LlmTransportDeps {
 
 export async function completeAnthropicDep(
   deps: LlmTransportDeps,
-  prompt: string, systemPrompt?: string, model?: string): Promise<LLMResponse> {
-    if (!deps.anthropic) {
+  prompt: string, systemPrompt?: string, model?: string, options?: CompleteOptions): Promise<LLMResponse> {
+    if (!isCustomAnthropicGateway() && !deps.anthropic) {
       throw new Error('Anthropic client not initialized');
     }
 
     const chosenModel = model ?? deps.model;
 
-    // Build request options
-    // max_tokens is required by the Anthropic API — we can't omit it.
-    // Set it high so it's never the constraint; response length is controlled
-    // via prompt instructions, not this parameter. You only pay for tokens
-    // actually generated, not the budget ceiling.
-    //
-    // WHY 64K default: Sonnet/Haiku cap at 64K. Opus also caps at 64K unless
-    // extended thinking is enabled — requesting 128K without thinking causes 400.
-    const isHighOutputModel = chosenModel.includes('opus');
-    const maxOutputTokens = (isHighOutputModel && deps.thinkingBudget) ? 128_000 : 64_000;
+    const ceiling = getAnthropicMaxOutputTokens(chosenModel, deps.thinkingBudget);
+    const maxOutputTokens =
+      options?.maxOutputTokens != null
+        ? Math.max(256, Math.min(Math.floor(options.maxOutputTokens), ceiling))
+        : ceiling;
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const requestOptions: any = {
@@ -84,7 +83,6 @@ export async function completeAnthropicDep(
       throw new Error(`PRR_THINKING_BUDGET (${deps.thinkingBudget}) must be < max_tokens (${maxTokens})`);
     }
 
-    // Add extended thinking if budget is set
     if (deps.thinkingBudget) {
       requestOptions.thinking = {
         type: 'enabled',
@@ -92,23 +90,35 @@ export async function completeAnthropicDep(
       };
       debug('Using extended thinking', { budget: deps.thinkingBudget });
     } else {
-      // Only use system prompt when not using extended thinking
-      // (extended thinking doesn't support system prompts).
-      // Use block format with cache_control so Anthropic caches the system
-      // prompt prefix across calls. Cache reads are 90% cheaper than base
-      // input — big win for repeated calls like batch analysis and verification.
       const systemText = systemPrompt || 'You are a helpful code review assistant.';
-      requestOptions.system = [
-        {
-          type: 'text',
-          text: systemText,
-          cache_control: { type: 'ephemeral' },
-        },
-      ];
+      if (isCustomAnthropicGateway()) {
+        requestOptions.system = systemText;
+      } else {
+        requestOptions.system = [
+          {
+            type: 'text',
+            text: systemText,
+            cache_control: { type: 'ephemeral' },
+          },
+        ];
+      }
+    }
+
+    if (isCustomAnthropicGateway()) {
+      const token = deps.anthropicToken || getAnthropicCredential();
+      if (!token) {
+        throw new Error('Missing ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY for custom Anthropic origin.');
+      }
+      const http = await postAnthropicMessages({
+        token,
+        body: requestOptions,
+        signal: deps.runAbortSignal ?? undefined,
+      });
+      return { content: http.content, usage: http.usage };
     }
 
     const requestOpts = deps.runAbortSignal ? { signal: deps.runAbortSignal } : undefined;
-    const response = await deps.anthropic.messages.create(requestOptions, requestOpts);
+    const response = await deps.anthropic!.messages.create(requestOptions, requestOpts);
 
     // Extract text content (skip thinking blocks)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -316,12 +326,22 @@ export async function llmComplete(
     const is429 = (e: unknown) => {
       const status = (e as { status?: number })?.status;
       const msg = e instanceof Error ? e.message : String(e);
-      return status === 429 || /429|Too many requests|rate limit/i.test(msg);
+      return status === 429 || /429|Too many requests|rate limit|overloaded/i.test(msg);
     };
     const isServerError = (e: unknown) => {
+      if (e instanceof Error && (e.name === 'AbortError' || /aborted/i.test(e.message))) return false;
+      if (e instanceof AnthropicHttpError) return e.retryable && e.status !== 429;
       const status = (e as { status?: number })?.status;
       const msg = e instanceof Error ? e.message : String(e);
-      return status === 500 || /500|504|502|gateway.*timeout|deployment.*timeout|error occurred with your deployment/i.test(msg);
+      if (typeof status === 'number' && (status === 408 || (status >= 500 && status <= 599) || status === 520 || status === 521 || status === 522 || status === 523 || status === 524 || status === 529)) {
+        return true;
+      }
+      return (
+        status === 500 ||
+        /500|502|503|504|52[0-4]|529|gateway.*timeout|deployment.*timeout|error occurred with your deployment|timeout occurred|<!DOCTYPE html>/i.test(
+          msg
+        )
+      );
     };
 
     let elizaAcquired = false;
@@ -330,12 +350,23 @@ export async function llmComplete(
         await acquireElizacloud(); // same global limit / spacing as llm-api runner (`shared/llm/rate-limit.ts`)
         elizaAcquired = true;
       }
-      const max429Retries = deps.provider === 'elizacloud' ? 3 : 0;
+      const max429Retries = deps.provider === 'elizacloud' || deps.provider === 'anthropic' ? 3 : 0;
       const max504Retries =
         options?.max504Retries ??
-        (deps.provider === 'elizacloud' ? getElizacloudServerErrorMaxRetries() : 0);
+        (deps.provider === 'elizacloud'
+          ? getElizacloudServerErrorMaxRetries()
+          : deps.provider === 'anthropic'
+            ? getAnthropicHttpMaxRetries()
+            : 0);
       const backoffMs = deps.provider === 'elizacloud' ? [60_000, 60_000, 60_000] : [2000, 4000, 8000];
-      const backoff504Ms = deps.provider === 'elizacloud' ? [10_000, 20_000] : [10_000];
+      // WHY Anthropic uses 15s–60s not 10s: Cloudflare 524 already waited on origin; a 10s retry stacks 524s.
+      // WHY default was 0 extra for non-ElizaCloud: that dumped HTML and aborted review/verify on the first 524.
+      const backoff504Ms =
+        deps.provider === 'elizacloud'
+          ? [10_000, 20_000]
+          : deps.provider === 'anthropic'
+            ? getAnthropicRetryBackoffMs()
+            : [10_000];
       // ElizaCloud STRICT = 10 req/min; short backoff (2s/4s/8s) sends 4 requests in ~14s → 429. Use 60s so retries stay under limit.
       for (let attempt = 0; attempt <= max429Retries; attempt++) {
         try {
@@ -349,7 +380,7 @@ export async function llmComplete(
           for (let attempt504 = 0; attempt504 <= max504Retries; attempt504++) {
             try {
               response = deps.provider === 'anthropic'
-                ? await completeAnthropicDep(deps, prompt, systemPrompt, chosenModel)
+                ? await completeAnthropicDep(deps, prompt, systemPrompt, chosenModel, options)
                 : await completeOpenAIDep(deps, prompt, systemPrompt, requestModel);
               break;
             } catch (e504) {
@@ -367,7 +398,12 @@ export async function llmComplete(
                 });
                 throw e504;
               }
-              const timeoutMsg = e504 instanceof Error && /timeout/i.test(e504.message);
+              const timeoutMsg =
+                (e504 instanceof Error && /timeout/i.test(e504.message)) ||
+                (e504 instanceof AnthropicHttpError && (e504.status === 408 || e504.status === 524 || e504.status === 522));
+              const anthropicRetry =
+                deps.provider === 'anthropic' && isRetryableAnthropicFailure(e504) && !is429(e504);
+              // 429 uses the outer loop (Retry-After / 60s spacing). WHY split: inner 524 sleeps must not eat 429 budget.
               const contextOverflow = isLikelyContextLengthExceededError(e504);
               const totalChars = prompt.length + (systemPrompt?.length ?? 0);
               const overHardCeiling =
@@ -410,11 +446,25 @@ export async function llmComplete(
 
               if (
                 attempt504 < max504Retries &&
-                (isServerError(e504) || timeoutMsg) &&
+                (isServerError(e504) || timeoutMsg || anthropicRetry) &&
                 !contextOverflow &&
                 !overHardCeiling
               ) {
-                const delayMs = Array.isArray(backoff504Ms) ? backoff504Ms[attempt504] ?? backoff504Ms[backoff504Ms.length - 1] : backoff504Ms;
+                const delayMs =
+                  e504 instanceof AnthropicHttpError && e504.retryAfterMs != null
+                    ? e504.retryAfterMs
+                    : Array.isArray(backoff504Ms)
+                      ? backoff504Ms[attempt504] ?? backoff504Ms[backoff504Ms.length - 1]
+                      : backoff504Ms;
+                if (deps.provider === 'anthropic') {
+                  const status = e504 instanceof AnthropicHttpError ? e504.status : undefined;
+                  // WHY console.warn: spinner "Desire check (batch)…" looks hung during 15s–60s sleeps.
+                  console.warn(
+                    chalk.yellow(
+                      `Anthropic: transient ${status != null ? `HTTP ${formatNumber(status)}` : 'error'} — retry ${formatNumber(attempt504 + 1)}/${formatNumber(max504Retries)} in ${formatNumber(Math.round(delayMs / 1000))}s…`,
+                    ),
+                  );
+                }
                 debug('Gateway/server error or timeout, retrying', {
                   attempt: attempt504 + 1,
                   maxRetries: max504Retries,
@@ -473,6 +523,10 @@ export async function llmComplete(
                 `${deps.provider}: empty response body from ${requestModel} (prompts.log has ERROR for this request).`,
               ),
             );
+            throw new EmptyLlmBodyError(
+              `${deps.provider}: empty response body from ${requestModel}`,
+              { outputTokens: response.usage?.outputTokens }
+            );
           } else {
             const responseMeta: Record<string, unknown> = { model: requestModel, usage: response.usage };
             if (options?.phase != null) responseMeta.phase = options.phase;
@@ -481,6 +535,19 @@ export async function llmComplete(
 
           return response;
         } catch (err) {
+          if (deps.provider === 'anthropic' && is429(err) && attempt < max429Retries) {
+            const wait =
+              err instanceof AnthropicHttpError && err.retryAfterMs != null
+                ? err.retryAfterMs
+                : backoffMs[attempt] ?? 8000;
+            console.warn(
+              chalk.yellow(
+                `Anthropic: HTTP 429 — retry ${formatNumber(attempt + 1)}/${formatNumber(max429Retries)} in ${formatNumber(Math.round(wait / 1000))}s…`,
+              ),
+            );
+            await new Promise((r) => setTimeout(r, wait));
+            continue;
+          }
           if (deps.provider === 'elizacloud') {
             const status = (err as { status?: number })?.status;
             const msg = err instanceof Error ? err.message : String(err);
@@ -517,15 +584,18 @@ export async function llmComplete(
                 : baseErr;
             debug('ElizaCloud error (response context)', payloadErr);
           }
-          // WHY: Connection errors / exhausted retries throw here — without ERROR, prompts.log shows orphan PROMPT only (audit: #0022).
-          const terminalMsg = err instanceof Error ? err.message : String(err);
-          debugPromptError(promptSlug, `llm-${deps.provider}`, terminalMsg.slice(0, 12_000), {
-            model: chosenModel,
-            status: (err as { status?: number })?.status,
-            is504: isServerError(err),
-            isTimeout: /timeout|connection error/i.test(terminalMsg),
-            ...(options?.phase != null ? { phase: options.phase } : {}),
-          });
+          // WHY: Empty body already wrote ERROR + emptyBody above; a second ERROR is noise.
+          if (!(err instanceof EmptyLlmBodyError)) {
+            // WHY: Connection errors / exhausted retries throw here — without ERROR, prompts.log shows orphan PROMPT only (audit: #0022).
+            const terminalMsg = err instanceof Error ? err.message : String(err);
+            debugPromptError(promptSlug, `llm-${deps.provider}`, terminalMsg.slice(0, 12_000), {
+              model: chosenModel,
+              status: (err as { status?: number })?.status,
+              is504: isServerError(err),
+              isTimeout: /timeout|connection error/i.test(terminalMsg),
+              ...(options?.phase != null ? { phase: options.phase } : {}),
+            });
+          }
           throw err;
         }
       }

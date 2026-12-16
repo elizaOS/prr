@@ -159,7 +159,7 @@ There are plenty of AI tools that autonomously create PRs, write code, and push 
 
 ## Installation
 
-This repo contains **prr** (PR Resolver), **pill** (Program Improvement Log Looker), **split-plan** (PR decomposition planner), **split-exec** (execute split plan), and **story** (PR narrative & changelog). All use a shared library under `shared/`; tool code lives under `tools/prr/`, `tools/pill/`, `tools/split-plan/`, `tools/split-exec/`, and `tools/story/`.
+This repo contains **prr** (PR Resolver), **pill** (Program Improvement Log Looker), **split-plan** (PR decomposition planner), **split-exec** (execute split plan), **merge-exec** (merge split PRs in plan order), **story** (PR narrative & changelog), and **review** (LLM first-pass PR review). All use a shared library under `shared/`; tool code lives under `tools/prr/`, `tools/pill/`, `tools/split-plan/`, `tools/split-exec/`, `tools/merge-exec/`, `tools/story/`, and `tools/review/`.
 
 ### Repository layout (contributors & agents)
 
@@ -183,7 +183,7 @@ node dist/tools/prr/index.js <pr-url>
 
 ### Split-plan: PR decomposition planner
 
-The **split-plan** tool analyzes a large PR (diffs, commits, dependencies), discovers open PRs on the same base branch as “buckets,” and writes a human-editable `.split-plan.md` with a dependency analysis and a proposed split into smaller, reviewable PRs. *Why*: LLM agents often produce PRs that mix refactors, features, and fixes; splitting by concern keeps reviews human-sized. **split-exec** reads that plan and iteratively cherry-picks commits into existing or new PR branches and opens new PRs. See **[tools/split-plan/README.md](tools/split-plan/README.md)** and **[tools/split-exec/README.md](tools/split-exec/README.md)** for full documentation and WHYs.
+The **split-plan** tool analyzes a large PR (diffs, commits, dependencies), discovers open PRs on the same base branch as “buckets,” and writes a human-editable `.split-plan.md` with a dependency analysis and a proposed split into smaller, reviewable PRs. *Why*: LLM agents often produce PRs that mix refactors, features, and fixes; splitting by concern keeps reviews human-sized. **split-exec** reads that plan and iteratively cherry-picks commits into existing or new PR branches and opens new PRs. **merge-plan** uses the **same flags** as split-plan (`-o`, `-v`, `--max-patch-chars`, `--pill`) but writes **`.merge-plan.md`**, not `.split-plan.md`. **merge-exec** then merges (prefers `.merge-plan.md` if present). See **[tools/split-plan/README.md](tools/split-plan/README.md)**, **[tools/merge-plan/README.md](tools/merge-plan/README.md)**, **[tools/split-exec/README.md](tools/split-exec/README.md)**, and **[tools/merge-exec/README.md](tools/merge-exec/README.md)**.
 
 ### Pill: Program Improvement Log Looker
 
@@ -195,8 +195,11 @@ npm link
 prr --version     # See the cat!
 pill --help       # Pill CLI
 split-plan --help  # PR decomposition planner
+merge-plan --help  # Same flags; writes .merge-plan.md (not .split-plan.md)
 split-exec --help  # Execute split plan (cherry-pick, push, create PRs)
+merge-exec --help  # Merge those PRs in ## Merge order
 story --help      # PR narrative & changelog
+review --help     # LLM first-pass PR review (print; --post to GitHub)
 ```
 
 ### Story: PR or branch narrative & changelog
@@ -223,18 +226,66 @@ story --help   # PR narrative & changelog
 
 Requires the same config as prr: `GITHUB_TOKEN` and an LLM provider (e.g. `ELIZACLOUD_API_KEY` or `ANTHROPIC_API_KEY`). Logs: `story-output.log`, `story-prompts.log`.
 
+### Review: LLM first-pass on a PR
+
+The **review** tool reads title, body, and (for a full review) GitHub file patches. It does **not** edit the clone (that is **prr**). **`review owner/repo --dry-run`** is a **metadata first-pass**: desire vs each PR’s **base-branch** AGENTS/CONTRIBUTING dial (file names, **no diffs**), then cluster **DESIRED: yes** into **`.plan-merges.md`**. Terminal lists **not desired / needs_human**; the markdown table is **`.sniff.md`**. **`review owner/repo --issues`** is a **separate** first-pass over **issue cards** (`keep` / `already_resolved` / `out_of_spec` / `needs_human`): no clone, no `.plan-merges.md`, **`--post` rejected**. Terminal lists **already_resolved** (close candidates); the markdown table is **`.issues-audit.md`**. **WHY not sniff:** sniff is “should this PR merge?”; `--issues` is “is this card still a live bug/epic after slice PRs merged?” **WHY the resolved gate:** a merged child PR must not close an epic that still has OPEN closers, a related OPEN PR, or a Parent tracker (`#20732`). Ordinary bugs are still markable resolved — template “Project board” / leftover `- [ ]` are **not** trackers. Desire rows include **related GitHub issues vs PRs**. Desire / issue-audit LLM calls use **25** rows each (`--desire-batch`; **`--limit`** is still the queue cap, default 80; **`--all`** = every open card). **WHY no correctness here:** that is `review owner/repo#n` without `--sniff`. **`--post`** comments-then-closes **DESIRED: no** PRs only. See **[tools/review/README.md](tools/review/README.md)** (*Issue audit*).
+
+```bash
+review https://github.com/elizaos/eliza/pull/123
+review elizaos/eliza#456 --sniff --dry-run
+review elizaos/eliza --limit 20 --dry-run
+review elizaos/eliza --issues --dry-run
+review elizaos/eliza --issues --all --dry-run
+review elizaos/eliza#20732 --issues
+```
+
+Logs: `review-output.log`, `review-prompts.log`.
+
+### plan-merges / do-merges (duplicate open PRs)
+
+**WHY a file, not a suggestion:** Re-running an LLM cluster is not idempotent. **plan-merges** writes **`.plan-merges.md`** (KEEP / CLOSE / LEAVE). **do-merges** comments then closes dupes. This is **not** **merge-plan** / **merge-exec** (those merge *split* PRs in order). v1 does not git-fold branches. See **[tools/plan-merges/README.md](tools/plan-merges/README.md)** and **[tools/do-merges/README.md](tools/do-merges/README.md)**.
+
+```bash
+plan-merges elizaos/eliza --limit 80
+do-merges --dry-run
+```
+
 ## Configuration
 
-Same as prr: `GITHUB_TOKEN` plus one of `ELIZACLOUD_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`. Optional: `PRR_LLM_PROVIDER`, `PRR_LLM_MODEL`. See root [README](../../README.md) and [.env.example](../../.env.example).
+### GitHub App vs PAT
+
+CLI tools talk to GitHub over HTTPS (REST, GraphQL, `git clone`/`fetch`/`push`). There is **no webhook server**. Installing an App on a repo does **not** give you a token; tools mint one when they know `owner/repo`.
+
+**WHY App (preferred when creds are set):** Identity is `your-app[bot]`, permissions are least-privilege per install, rate limits are higher than a user PAT, and tokens expire (~1 hour). **WHY not a webhook:** minting is outbound JWT → `GET …/installation` → `POST …/access_tokens`. **WHY App wins over leftover `GITHUB_TOKEN`:** a PAT in `.env` would otherwise hide App mode after you add a key. **WHY `GITHUB_AUTH=token`:** escape hatch for a personal PAT without deleting App env.
+
+**App mode needs both** an issuer (`GITHUB_APP_CLIENT_ID` preferred, else `GITHUB_APP_ID`) **and** a key (`GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_PATH`). **WHY not “any `.pem` in `auth/`”:** a leftover key file must not silently switch every CLI from PAT to App. After App mode is on, a **single** `auth/*.pem` can still be used to *read* the key if PATH is unset.
+
+**Git HTTPS** uses `https://x-access-token:<token>@github.com/…`. **WHY:** installation tokens (`ghs_`) and fine-grained PATs fail if the token is only the URL username (`https://ghs_…@` → git asks for a password). Classic `ghp_` still works with this form.
+
+**Bind after `owner/repo`:** URL tools parse the CLI argument first; plan-file tools parse the plan, then `bindGithubAuth`. **WHY:** mint is per installation (`GET /repos/{owner}/{repo}/installation`). Octokit uses a **live getter** plus remint (`githubApiForConfig`) so a frozen `ghs_` is not kept for a long run.
+
+Install the App on the target org/repo (Contents / Issues / Pull requests as needed). Set `PRR_BOT_LOGIN` to `your-app[bot]` for thread-reply idempotency. Debug mint: `bun auth/mint-installation-token.ts owner/repo`. Operator notes: **DEVELOPMENT.md** (*GitHub App auth*).
 
 | Variable | Purpose |
 |----------|---------|
-| `GITHUB_TOKEN` | GitHub API access |
+| `GITHUB_TOKEN` | GitHub PAT. Ignored when App creds are set unless `GITHUB_AUTH=token`. |
+| `GITHUB_APP_CLIENT_ID` / `GITHUB_APP_ID` + PEM | Optional GitHub App — tools mint `ghs_` tokens (`shared/github/resolve-token.ts`). **WHY Client ID as JWT `iss`:** GitHub’s current App JWT guidance; numeric App ID still works. |
+| `GITHUB_AUTH` | `token` forces the PAT even if App creds exist. |
+| `PRR_BOT_LOGIN` | App bot login for thread-reply idempotency (e.g. `slop-cash[bot]`). |
+| `PRR_GITHUB_CACHE_DIR` | JSON cache of **GitHubAPI getters** (reads only, including review comments). **review** defaults to `~/.prr/github-cache`; **prr** needs this set (or `--github-cache-dir`). |
+| `PRR_GITHUB_CACHE_NOT_OLDER_THAN` | Max age of a cache hit for most getters. **Review comments** (`getReviewComments` / threads) are capped at **1m**. `0` = always refetch (still write). |
 | `PRR_GIT_SHA` / `PRR_SOURCE_COMMIT` | Optional — stamp startup/`output.log` when the prr tree has **no** `.git` (vendored install). If `.git` exists in the prr package root, revision comes from `git rev-parse` instead. **Not** `GITHUB_SHA` (host repo). |
 | `ELIZACLOUD_API_KEY` / provider keys | LLM gateway or direct API: **`ANTHROPIC_API_KEY`**, **`OPENAI_API_KEY`**, **`NVIDIA_API_KEY`** or **`NVIDIA_CLOUD_API_KEY`** (NVIDIA NIM / integrate API), **`OPENROUTER_API_KEY`** (OpenRouter). First-class providers: **`nvidiacloud`**, **`openrouter`**, **`ollama`**, **`lmstudio`** (see below). |
 | `NVIDIA_BASE_URL` | Optional — OpenAI-compatible API root for **`nvidiacloud`** (default **`https://integrate.api.nvidia.com/v1`**). |
 | `OPENROUTER_BASE_URL` | Optional — API root for **`openrouter`** (default **`https://openrouter.ai/api/v1`**). |
 | `OPENROUTER_HTTP_REFERER` / `OPENROUTER_APP_TITLE` | Optional — OpenRouter [ranking headers](https://openrouter.ai/docs) (`HTTP-Referer`, `X-Title`) when using **`openrouter`**. |
+| `ANTHROPIC_BASE_URL` | Optional — Anthropic Messages API origin (default **`https://api.anthropic.com`**). No trailing **`/v1`**. Custom origins use **`ANTHROPIC_AUTH_TOKEN`** (Bearer) and raw HTTP (not the Anthropic JS SDK). |
+| `ANTHROPIC_AUTH_TOKEN` | Optional — Bearer credential for a custom Messages origin. Official API still uses **`ANTHROPIC_API_KEY`**. |
+| `PRR_ANTHROPIC_HTTP_RETRIES` | Anthropic (**LLMClient** + **llm-api** fixer): extra **5xx / Cloudflare 52x / 429 / network** retries per `complete()` (**0–15**). Default **4** (**5** HTTP attempts). **WHY:** See **Anthropic HTTP retries** below. |
+| `PRR_ANTHROPIC_RETRY_BACKOFF_MS` | Optional comma-separated delays (ms) between those attempts. Default **15000,30000,45000,60000**. **WHY:** A Cloudflare **524** already waited on the origin; 2s/4s/8s (ElizaCloud 500 path) would immediately 524 again. |
+| `PRR_ANTHROPIC_STREAM` | Custom Anthropic origin: **`0`** disables Messages **SSE**. Default **on**. **WHY:** Cloudflare 524 is origin silence (~100s); streaming sends bytes before the JSON would have been ready. |
+| `PRR_REVIEW_DESIRE_BATCH` | Repo sniff: max PRs per desire LLM call (**1–80**, default **25**). |
+| `PRR_REVIEW_DESIRE_BATCH_CHARS` | Repo sniff: max chars of PR metadata tables per desire call (default **24000**). |
 | `OPENAI_BASE_URL` | Optional — when using **`PRR_LLM_PROVIDER=openai`** or the **`llm-api`** fixer, the OpenAI client / HTTP layer uses this as the API root. For **local OpenAI-compatible** servers it must end with **`/v1`** (e.g. Ollama **`http://host:11434/v1`**, LM Studio **`http://localhost:1234/v1`**). This is **not** Ollama’s native **`/api/...`** URL (that tree is a different protocol). See **Local OpenAI-compatible backends** below. You can still point **`openai`** at NVIDIA or OpenRouter URLs if you prefer one key layout; first-class **`nvidiacloud`** / **`openrouter`** IDs give clearer defaults and diagnostics. |
 | `PRR_LLM_MODEL` | Pin the primary fixer/verifier model |
 | `PRR_VERIFIER_MODEL` | Stronger model for batch verification (when default is weak) |
@@ -285,8 +336,16 @@ Same as prr: `GITHUB_TOKEN` plus one of `ELIZACLOUD_API_KEY`, `ANTHROPIC_API_KEY
 Create a `.env` file (see `.env.example`):
 
 ```bash
-# Required
-GITHUB_TOKEN=ghp_xxxx
+# PAT-only, or leftover PAT (ignored when App env is set)
+# GITHUB_TOKEN=ghp_xxxx
+
+# GitHub App (preferred): install the app on the repo, then
+# GITHUB_APP_CLIENT_ID=Iv23…
+# GITHUB_APP_PRIVATE_KEY_PATH=auth/your-app.private-key.pem
+# WHY PATH or PRIVATE_KEY: a stray auth/*.pem must not select App mode by itself.
+# Tools mint installation tokens at startup (no webhook).
+# GITHUB_AUTH=token  # WHY: force PAT without deleting App env
+# PRR_BOT_LOGIN=your-app[bot]  # WHY: GET /user is the App, not the human login
 
 # LLM for verification (anthropic or openai)
 PRR_LLM_PROVIDER=anthropic
@@ -415,6 +474,20 @@ After the PR’s changed files are known, PRR can build a **best-effort** depend
 
 On 429 (rate limit), PRR calls `notifyRateLimitHit()` and temporarily halves effective concurrency for 60s so the next run backs off without a code change.
 
+### Anthropic HTTP retries (proxies, Cloudflare 524)
+
+**What:** `shared/llm/anthropic-gateway.ts` (`postAnthropicMessages`, `AnthropicHttpError`, `getAnthropicHttpMaxRetries`). Wired in **`tools/prr/llm/llm-client-transport.ts`** and **`shared/runners/llm-api.ts`** (`with504Retry` when the fixer is Anthropic). **review** / **story** / **prr** verification use LLMClient, so a repo sniff desire batch gets the same retries.
+
+**WHY retries exist:** Non-ElizaCloud `complete()` used **`max504Retries=0`**. A custom **`ANTHROPIC_BASE_URL`** (Cloudflare in front of Messages) often returns **HTTP 524** with a full HTML error page on a large POST. The client used to throw that HTML and abort (e.g. `review owner/repo --dry-run` at Desire check). Auth and payload errors (**401 / 403 / 400 / 413**) still fail immediately — **WHY:** retries cannot fix a bad key or an oversized request.
+
+**WHY summarize HTML:** Dumping 800 characters of Cloudflare markup hid the real status (`524: A timeout occurred` in `<title>`). Operators need one line in the terminal and in `output.log`.
+
+**WHY yellow `Anthropic: transient HTTP 524 — retry n/N in Ns…`:** Default-on retries can wait minutes; a spinner that only says “Desire check (batch)…” looks hung. **`PRR_ANTHROPIC_HTTP_RETRIES=0`** restores fail-fast.
+
+**Pill:** Custom-gateway POSTs throw the same **`AnthropicHttpError`** (no HTML dump). Pill’s own loop retries connection-class errors and 429, not the full 524 schedule — **WHY:** pill already chunks audits to avoid gateway timeouts; PRR/review batch prompts are the ones that historically 524’d once.
+
+**Talking through Cloudflare (custom `ANTHROPIC_BASE_URL`):** A **524** means the **origin** (the pool) did not send a complete response before Cloudflare’s proxy read timeout (often ~100s). There is no “ideal PR count” — 25 small titles can be faster than 10 huge file lists. We pack by **count + table chars**, **stream SSE** so CF sees TTFB during decode, **cap sniff `max_tokens` at 8k**, **ignore Retry-After on 524** (that header is for 429), and **split the batch** if it still 524s. If you run the proxy: raise Cloudflare **origin / proxy read timeout** (or grey-cloud the API hostname). `PRR_ANTHROPIC_STREAM=0` if the pool cannot SSE.
+
 ### Troubleshooting (state, summary, logs)
 
 - **Where state lives:** Per-PR resolver state is **`.pr-resolver-state.json`** at the **root of the clone workdir** (same directory as the PR checkout — see verbose lines like **Reusing existing workdir** or **Workdir preserved**). Lessons may live under **`.prr/`** inside that clone; resolver state is **not** only under **`.prr/`**.
@@ -433,6 +506,7 @@ On 429 (rate limit), PRR calls `notifyRateLimitHit()` and temporarily halves eff
 - **Thread replies: many HTTP 422 / “Validation Failed”:** PRR prints a **summary line** (succeeded vs 422 vs other vs skipped). Mass 422 usually means review comments are anchored on an **old commit** (see startup warning when a bot’s review SHA ≠ PR HEAD) or GitHub will not accept a reply on that thread anymore. **Mitigations:** wait for bots to re-review current HEAD, see **`PRR_EXIT_ON_STALE_BOT_REVIEW`** in **AGENTS.md**, and **[docs/THREAD-REPLIES.md](docs/THREAD-REPLIES.md)** (422 section).
 - **Thread working reactions: no 👀 or “disabled further” warning:** Reactions require a token that can **`POST`** [reactions on pull request review comments](https://docs.github.com/en/rest/reactions/reactions#create-reaction-for-a-pull-request-review-comment) and a numeric **`databaseId`** on the comment (synthetic rows are skipped). **`--dry-run`** never calls the API. If you see a **yellow** line that reactions were **disabled for this run**, GitHub returned rate-limit or a hard error — use **`--no-thread-working-reactions`** / **`PRR_THREAD_WORKING_REACTIONS=0`** on token-tight CI, or widen spacing with **`PRR_THREAD_WORKING_REACTION_MIN_MS`**. **WHY:** Default-on should stay safe for automation: one clear message beats hundreds of identical errors. Details: **[docs/THREAD-REPLIES.md](docs/THREAD-REPLIES.md)**.
 - **Pre-commit hooks / staged-file automation:** This **prr** repository does **not** ship bundled git hooks (pill sometimes cites hook paths from **application** repos). See **AGENTS.md** (**Pre-commit hooks**); install hooks in the repo you are developing, not here.
+- **Anthropic / proxy `524: A timeout occurred` (HTML from Cloudflare):** Transient origin timeout on **`ANTHROPIC_BASE_URL`**. LLMClient and **llm-api** retry (default **4** extra waits of **15s–60s**). Repo sniff desire is **25 PRs per LLM call** (`--desire-batch`). If it still dies after retries, lower `--desire-batch` or `--limit`, or raise **`PRR_ANTHROPIC_HTTP_RETRIES`**. **401/403** will not retry — check **`ANTHROPIC_AUTH_TOKEN`**. See **Anthropic HTTP retries** above.
 
 ### Why These Defaults?
 
@@ -926,7 +1000,7 @@ Team gets everything in one atomic update
 - Node.js >= 18 (or Bun)
 
 **GitHub Access:**
-- GitHub personal access token with `repo` scope (`GITHUB_TOKEN`)
+- PAT with `repo` scope (`GITHUB_TOKEN`), **or** a GitHub App (`GITHUB_APP_CLIENT_ID` / `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_PATH`) **installed** on the target repo (**WHY install:** mint looks up that repo’s installation; 404 means the App is not installed there)
 
 **LLM API Keys** (for verification and some runners):
 - `ANTHROPIC_API_KEY` - Required for verification (if using Anthropic), and for `claude-code`, `aider`, `llm-api` runners

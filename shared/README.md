@@ -1,6 +1,6 @@
 # Shared library
 
-Code shared across **prr**, **pill**, **story**, **split-exec**, and **split-plan**. This README covers modules that have non-obvious design or WHYs.
+Code shared across **prr**, **pill**, **story**, **review**, **plan-merges**, **do-merges**, **split-exec**, **merge-exec**, and **split-plan**. This README covers modules that have non-obvious design or WHYs.
 
 ---
 
@@ -33,12 +33,29 @@ Code shared across **prr**, **pill**, **story**, **split-exec**, and **split-pla
 
 ---
 
+## `llm/anthropic-gateway.ts` — Messages origin, errors, retries
+
+**Purpose:** One place for Anthropic **origin**, **auth**, **raw POST** (custom Cloudflare proxies), **error summarization**, and **retry policy**. Official **`api.anthropic.com`** still uses the JS SDK + **`x-api-key`**.
+
+**WHY raw `fetch` on custom origins:** `@anthropic-ai/sdk` sends `User-Agent: Anthropic/JS` and `x-stainless-*`; some reverse proxies **403** those. Custom origins authenticate with **`Authorization: Bearer`** (`ANTHROPIC_AUTH_TOKEN`, else `ANTHROPIC_API_KEY`).
+
+**WHY retries (default 4 extra / 15s–60s):** LLMClient used **`max504Retries=0`** whenever the provider was not ElizaCloud. A large **`POST /v1/messages`** through a proxy often returns **Cloudflare 524** HTML once; throwing that body aborted **review** desire batches and verification. 524 is an **origin timeout**, so backoff is longer than ElizaCloud’s 500 retries. **Do not retry** 401/403/400/413 — those are credentials or payload. **AbortError** is not retryable — **WHY:** Ctrl+C must stop.
+
+**WHY `AnthropicHttpError` instead of `res.text().slice(0, 800)`:** HTML error pages bury `524: A timeout occurred` after a doctype; operators need a one-line throw. HTML bodies (or status 0 network) count as **retryable** even when the status is not a textbook 5xx.
+
+**Callers that retry:** `tools/prr/llm/llm-client-transport.ts` (prr / review / story `complete()`), `shared/runners/llm-api.ts` (`with504Retry` for Anthropic). **Pill** uses `postAnthropicMessages` so it gets summarized errors; its retry loop is connection/429, not this 524 schedule (**WHY:** pill already chunks to dodge gateway timeouts).
+
+**Env:** `PRR_ANTHROPIC_HTTP_RETRIES` (0–15), `PRR_ANTHROPIC_RETRY_BACKOFF_MS`. Tests: `tests/anthropic-gateway.test.ts`.
+
+---
+
 ## Other shared modules
 
 - **`logger.ts`** — Output log tee, prompts log, debug, formatNumber. See main README and pill README for pill hook and WHY dynamic import.
-- **`config.ts`** — Loads .env, validates config. Used by prr, story, split-exec, split-plan. **`PRR_THINKING_BUDGET`** above **500,000** clamps with a warning (typo guard).
+- **`github/`** — App JWT mint (`app-installation-token.ts`), **`bindGithubAuth`** (`resolve-token.ts`), per-tool permission matrix (`app-permissions.ts`). **WHY App preferred:** leftover PAT must not hide App creds. **WHY bind after owner/repo:** `GET /repos/{owner}/{repo}/installation`. **WHY live getter + remint:** `ghs_` expires ~1h; reading cache does not mint. **WHY no `metadata` in needs:** token payload often omits it. **WHY `splitExecDry` includes `contents:read`:** dry-run still clones. Used by prr, review, story, planners, split-exec, merge-exec, do-merges.
+- **`config.ts`** — Loads .env, validates config. Used by prr, story, split-exec, split-plan. **`PRR_THINKING_BUDGET`** above **500,000** clamps with a warning (typo guard). `GITHUB_TOKEN` is optional when App creds are set. **WHY:** App mode mints later in `bindGithubAuth`.
 - **`constants.ts`** — LLM limits, batch sizes, **`ELIZACLOUD_SKIP_MODEL_IDS`** / **`ELIZACLOUD_SKIP_REASON`** (authoritative ElizaCloud skip list), session-skip envs. Operator snapshot: **[docs/MODELS.md](../docs/MODELS.md)** (“Rotation order and skip list”). Overrides: **`PRR_ELIZACLOUD_INCLUDE_MODELS`**, **`PRR_ELIZACLOUD_EXTRA_SKIP_MODELS`** (root README).
-- **`llm/`** — rate-limit, elizacloud, nvidiacloud, openrouter, model-context-limits, **`openai-compat-chat-params.ts`** (**WHY:** `max_tokens` vs `max_completion_tokens` per OpenAI-compat host so PRR, **`llm-api`**, and pill stay consistent). Used by prr and pill.
+- **`llm/`** — rate-limit, elizacloud, nvidiacloud, openrouter, model-context-limits, **`anthropic-gateway.ts`** (custom Messages origin + **524/HTML retries** — **WHY:** section above), **`openai-compat-chat-params.ts`** (**WHY:** `max_tokens` vs `max_completion_tokens` per OpenAI-compat host so PRR, **`llm-api`**, and pill stay consistent). Used by prr, review, story, and pill.
 - **`git/`** — Clone, merge, commit, push, conflict detection. Used by prr and split-exec. Recovery / **`scanCommittedFixes`**: see **AGENTS.md** / **DEVELOPMENT.md** (no **`git-hooks.ts`** in this tree — hooks live in product repos).
 - **`runners/`** — llm-api, cursor, aider, etc. Used by prr fixer lane.
 

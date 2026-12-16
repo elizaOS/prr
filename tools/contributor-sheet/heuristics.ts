@@ -135,7 +135,7 @@ export function buildHeuristicSheet(
   const recent = [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 15);
   const recentLines = recent.map(
     r =>
-      `- #${formatNumber(r.number)} ${r.merged ? 'merged' : r.state === 'open' ? 'open' : 'closed'} — ${r.title}`
+      `- #${r.number} ${r.merged ? 'merged' : r.state === 'open' ? 'open' : 'closed'} — ${r.title}`
   );
 
   let md = `# Contributor sheet (heuristics)\n\n`;
@@ -165,7 +165,7 @@ export function buildHeuristicSheet(
   } else {
     md += `_Same theme retried or duplicate PRs (normalized title):_\n\n`;
     for (const c of repeatedTitleClusters) {
-      const nums = c.examples.slice(0, 5).map(n => `#${formatNumber(n)}`).join(', ');
+      const nums = c.examples.slice(0, 5).map(n => `#${n}`).join(', ');
       md += `- **${c.count}×** — “${c.key}” (e.g. ${nums}${c.examples.length > 5 ? ', …' : ''})\n`;
     }
     md += '\n';

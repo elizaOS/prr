@@ -11,7 +11,11 @@ Analyze a large pull request and output a human-editable decomposition plan (`.s
 ## Input and output
 
 - **Input:** PR URL only (e.g. `https://github.com/owner/repo/pull/123` or `owner/repo#123`). **WHY no branch spec:** Decomposition only makes sense for an existing PR; we need PR metadata, commits, and file list from the GitHub PR API.
-- **Output:** A markdown file (default: `.split-plan.md`) with YAML frontmatter (`source_pr`, `source_branch`, `target_branch`, `generated_at`), a **Dependencies** section, a **Split** section (per proposed PR: route to existing or new, files, commits, rationale), and **Merge order**. **WHY default to file:** The plan is meant to be edited before execution; writing to a file is the primary workflow. A future `split-exec` will read this file.
+- **Output:** A markdown file (default: `.split-plan.md`) with YAML frontmatter (`source_pr`, `source_branch`, `target_branch`, `generated_at`), a **Dependencies** section, a **Split** section (per proposed PR: route to existing or new, files, commits, rationale), and **Merge order**. **WHY default to file:** The plan is meant to be edited before execution. **split-exec** creates the PRs; **merge-exec** consumes **Merge order** to land them.
+
+## Shared planner (split-plan and merge-plan)
+
+**split-plan** and **merge-plan** share **`tools/pr-plan/`**: the same argument (`<pr-url>`) and flags (`-o`, `-v`, `--max-patch-chars`, `--pill`). **Different default files:** split-plan writes `.split-plan.md`; merge-plan writes `.merge-plan.md` (it may *read* a split plan for splits, but it does not overwrite it). **WHY two binaries, not `--mode`:** Tab-complete and help text stay obvious.
 
 ## Usage
 

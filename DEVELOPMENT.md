@@ -136,6 +136,8 @@ Many **`pill-output.md`** lines use **`src/...`**, **`packages/core/...`**, or *
 
 **`validateAndFilterModels` (OpenRouter / NVIDIA / local `llm-api`):** At startup, **`tools/prr/models/rotation.ts`** merges **`config.openrouterApiKey`** / **`config.nvidiaApiKey`** with **`OPENROUTER_API_KEY`** and **`getNvidiaApiKeyFromEnv()`** so **`GET /v1/models`** runs even when only env has the key. It also treats **`llm-api`**’s **`runner.provider`** as **`openrouter`** / **`nvidiacloud`** when deciding whether those fetches are needed. For **`llm-api`** on OpenAI-compatible backends, if the fetched model set is **empty** (fetch failed or server returned nothing), rotation **keeps** fallback / pinned models instead of pruning every id. **`LLMAPIRunner`** (**`shared/runners/llm-api.ts`**) honors **`PRR_LLM_PROVIDER=openrouter` / `nvidiacloud`** before other keys and fails **`checkStatus`** if the explicit provider’s key is missing (no silent ElizaCloud fallback). **WHY:** Audits found subprocess fixer on the wrong gateway when multiple keys existed, and empty local **`/v1/models`** wiping the whole rotation list.
 
+**Anthropic HTTP retries (`shared/llm/anthropic-gateway.ts`):** Custom **`ANTHROPIC_BASE_URL`** uses raw **`fetch`** (`postAnthropicMessages`), not `@anthropic-ai/sdk`. **`AnthropicHttpError`** stores status + **`summarizeAnthropicErrorBody`** (HTML `<title>` / `524:` line). **`isRetryableAnthropicFailure`** is true for 408/425/429/5xx/52x/529, HTML bodies, and network/`fetch failed`; false for **401/403/400/413** and **AbortError** (user cancel). **LLMClient** (`llm-client-transport.ts`) sets **`max504Retries = getAnthropicHttpMaxRetries()`** (default **4**) and **`backoff504Ms = getAnthropicRetryBackoffMs()`** (default 15s/30s/45s/60s) instead of **`0`**. **`llm-api`** `with504Retry` uses the same helpers when **`logContext === 'anthropic'`**. **WHY not ElizaCloud’s 2s/4s/8s:** those are for 500 blips under a 10 req/min cap; Cloudflare **524** means the proxy already waited on origin. **WHY HTML counts as retryable even if status is 200:** some proxies return **200 + error page**; treating only numeric 5xx would still dump markup and stop. Tests: **`tests/anthropic-gateway.test.ts`**.
+
 **Fetch / concurrent LLM pool:** **`PRR_FETCH_TIMEOUT_MS`** — non-integer values use the default; with **`--verbose`**, a debug line records the bad value (**`parseFetchTimeoutMs`** in **`shared/git/git-conflicts.ts`**). Branch names for fetch use **`isBranchRefSafeForOriginFetch`** (**`git check-ref-format --branch`**). **`fetchOriginBranch`** logs (verbose) why one-shot HTTPS auth was skipped; spawn **`error`** messages are redacted. **`PRR_LLM_TASK_TIMEOUT_MS`** — optional per-slot wall clock for **`runWithConcurrency`** / **`runWithConcurrencyAllSettled`** (**`shared/run-with-concurrency.ts`**); see **README** Troubleshooting.
 
 **Partial base-merge cache:** State may hold **`partialConflictResolutions`** and **`partialConflictSavedOriginBaseSha`** (tip of **`origin/<base>`** when merge failed part-way). If the base tip changes before the next run, partials are cleared (**`tools/prr/workflow/base-merge.ts`**). Cleared on PR **HEAD** change (**`StateManager`**, **`state-core`**).
@@ -289,9 +291,27 @@ Paths below are relative to the repo root. PRR-specific code lives under `tools/
 
 | File | Purpose |
 |------|---------|
-| `tools/prr/github/api.ts` | Octokit wrapper, GraphQL queries, replyToReviewThread, resolveReviewThread, getThreadComments |
+| `tools/prr/github/api.ts` | Octokit wrapper, GraphQL queries, replyToReviewThread, resolveReviewThread, getThreadComments. **`githubApiForConfig`** wires the live token getter + App remint. **WHY remint on each request:** a getter that only *reads* cache will keep using a `ghs_` that expires mid-run (~1h, refresh 5m before). |
+| `shared/github/app-installation-token.ts` | JWT (RS256) → install lookup → `ghs_`. **WHY no `@octokit/auth-app`:** one mint path, testable `fetchImpl`, no extra SDK. **WHY JWT `iss` = Client ID:** GitHub’s current App JWT docs; App ID still accepted. |
+| `shared/github/resolve-token.ts` | **`bindGithubAuth`** after `owner/repo`. App preferred; **`GITHUB_AUTH=token`** forces PAT. **WHY bind late:** installation is per repo. **WHY ignore leftover PAT:** otherwise `.env` `GITHUB_TOKEN` hides App. |
+| `shared/github/app-permissions.ts` | Per-tool needs vs install grants vs App settings. **WHY:** fail before clone with “add Contents” vs “accept new permissions on the install”. **WHY no `metadata` in needs:** GitHub often omits it from the token payload; requiring it false-fails. **WHY `splitExecDry` has `contents:read`:** dry-run still clones. |
+| `shared/git/git-push-auth-url.ts` | **`x-access-token:<token>`** for clone/fetch/push. **WHY:** `ghs_` as URL username makes git prompt for a password. |
 | `tools/prr/github/github-api-errors.ts` | **`logGitHubApiFailure` / `summarizeGitHubError`** — on REST/GraphQL failures, **`debug`** logs phase, context, HTTP status, **`x-github-request-id`**, method/URL, response preview; **`warn`** on HTTP ≥500 / gateway-style messages or **429**. Wired around **`getPRInfo`**, **`submitPullRequestReview`**, **`postComment`**, **`getReviewThreads`** (each page), **`replyToReviewThread`** (non-404), **`resolveReviewThread`**. Use **`--verbose`** to see **`GitHub API request failed`** lines in **`output.log`**. |
 | `tools/prr/github/types.ts` | PRInfo, ReviewComment (with databaseId), etc. |
+
+### GitHub App auth (operator)
+
+**PAT-only:** set `GITHUB_TOKEN`, leave App env unset. Tools do not call GitHub to mint. You still see `GitHub auth: token (PAT) owner/repo`. **WHY log always:** silent PAT made it look like App mode was on.
+
+**App:** set Client ID (or App ID) **and** `GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_PATH`. Install the App on the repo. Logs `GitHub auth: app install <id> … expires Nm`. **WHY 404 names the slug:** `GET /app` then install lookup — “slop-cash is not installed on acme/widgets” is actionable.
+
+**PAT leftover + App creds:** App wins; one log `Ignoring GITHUB_TOKEN`. **`GITHUB_AUTH=token`** uses the PAT. **WHY not PAT-wins by default:** that hid App after adding a key while keeping an old PAT.
+
+**Permissions:** each tool passes `GITHUB_AUTH_NEEDS.*`. Gaps distinguish App settings vs install-not-accepted. Review `--dry-run` does not need Contents; **split-exec `--dry-run` does** (clone). **prr** / **split-exec** (write) / **merge-exec** need Contents write.
+
+**Long runs:** `APP_TOKEN_REFRESH_MS` is 5 minutes before expiry. PRR also calls `ensureFreshGithubToken` at setup and push-iteration boundaries. **WHY both:** Octokit must remint on the next HTTP call, not only at loop start.
+
+Debug: `bun auth/mint-installation-token.ts owner/repo` (optional `--export`). **WHY a thin CLI:** daily tools already mint; this is for inspecting `ghs_` / expiry.
 
 **Thread replies:** When `--reply-to-threads` is set, PRR posts a short reply on each review thread when it fixes or dismisses. **Resolving threads** defaults **on** with replies (`--no-resolve-threads` / `PRR_RESOLVE_THREADS=0` to opt out). **WHY:** Gives reviewers visible feedback in the PR; one reply per thread keeps noise low. Orchestration: `tools/prr/workflow/thread-replies.ts` (postThreadReplies); called from iteration-cleanup (after push), commit-and-push-loop (squash push), and final-cleanup (dismissed). See [docs/THREAD-REPLIES.md](docs/THREAD-REPLIES.md).
 
@@ -330,6 +350,7 @@ Paths below are relative to the repo root. PRR-specific code lives under `tools/
 | `tools/prr/llm/verification-heuristics.ts` | Pure final-audit / snippet heuristics (no client instance) |
 | `tools/prr/llm/provider-probes.ts` | Model listing and key validation for rotation and CLI |
 | `tools/prr/llm/error-helpers.ts` | ElizaCloud error parsing, JSON sanitize, conflict rules, id normalize |
+| `shared/llm/anthropic-gateway.ts` | Messages origin, custom-gateway **`fetch`**, **524/HTML retries** (**WHY:** see **Anthropic HTTP retries** above) |
 
 
 ### Issue analysis (workflow)
@@ -357,9 +378,19 @@ Paths below are relative to the repo root. PRR-specific code lives under `tools/
 | `tools/prr/state/types.ts` | State interfaces (ResolverState, BailOutRecord, ModelPerformance) |
 
 
-### Split tools (split-plan, split-rewrite-plan, split-exec)
+### Split tools (split-plan, split-rewrite-plan, split-exec, merge-exec)
 
-Three-phase pipeline: **split-plan** produces `.split-plan.md` (group plan); **split-rewrite-plan** clones repo and produces `.split-rewrite-plan.yaml` (ordered ops per split); **split-exec** runs the rewrite plan when present (rebuild branches, then optional `--promote`) or falls back to one commit per split from **Files:**. Implementation audited 2025-03-18 against `.cursor/plans/split_rewrite_plan_phased_15c5c9ae.plan.md`: correct; one edge case fixed — when a rewrite plan is loaded but a group-plan split has no matching rewrite entry (e.g. typo in branchName), split-exec now skips that split with a warning instead of falling back to file-based and pushing to the original branch name.
+Four-phase pipeline: **split-plan** produces `.split-plan.md`; **merge-plan** writes `.merge-plan.md` (may read the split plan; does not overwrite it); **split-rewrite-plan** / **split-exec** create PRs; **merge-exec** merges (prefers `.merge-plan.md`, else `.split-plan.md`). Implementation audited 2025-03-18 against `.cursor/plans/split_rewrite_plan_phased_15c5c9ae.plan.md`: correct; one edge case fixed — when a rewrite plan is loaded but a group-plan split has no matching rewrite entry (e.g. typo in branchName), split-exec now skips that split with a warning instead of falling back to file-based and pushing to the original branch name.
+
+### Review sniff and plan-merges (not the PRR fix loop)
+
+Operator docs: **[tools/review/README.md](tools/review/README.md)**, **[tools/plan-merges/README.md](tools/plan-merges/README.md)**, **[tools/do-merges/README.md](tools/do-merges/README.md)**.
+
+**WHY sniff is desire then cluster (metadata only):** Repo `review owner/repo` scores DESIRED per **base-branch dial** (file names; PRs on a base with no guides stay unsure). Then clusters **desired=yes** into `.plan-merges.md` unless the fingerprint still matches (`--force` to rewrite). **Terminal** lists not-desired / needs_human / dupe CLOSE; the markdown table is **`.sniff.md`** (**WHY:** 80-row pipe tables are unreadable; leftover-LEAVE plans warn **do not do-merges**). **WHY that order:** clustering first can KEEP a not-desired PR. Correctness diffs are `review owner/repo#n` without `--sniff`. Default **`--limit 80`**. **`--all`** (same as `--limit 0`) scores the whole open queue so you do not guess a cap. Desire LLM packs **≤25 PRs** and **≤~24k** table chars (`packChunksByBudget`); clustering packs **≤12 PRs** (`PRR_REVIEW_CLUSTER_BATCH`). A **524 or empty body halves the cap and retries** until N=1 (**WHY:** thinking often burns `max_tokens` with no `text_delta`; a 225-PR cluster POST emptied at 162k input). **n=1** empty retries once then omits (desire) or LEAVE (cluster). No KEEP/CLOSE after splits **does not** write leftover-LEAVE. Rows include **`related_issues` / `related_prs`** (closing links + `#N` in title/branch/body, classified Issue vs PR) plus **`issues:`** from the full body. Cluster **KEEP/CLOSE** clone helper families (not LEAVE every micro-fix). Cross-chunk dupes can be missed (each POST only sees its slice). Custom Anthropic uses **SSE** so Cloudflare is not waiting on a silent JSON body. **Ideal N** is whatever finishes under the proxy origin timeout (~100s), not a magic count. SSE currently accumulates only **`text_delta`** (thinking/other blocks are dropped).
+
+**WHY `--issues` is not PR sniff:** GitHub shares one number space; a repo arg would otherwise imply sniff and write `.plan-merges.md`. `--issues` scores **issue cards** (`keep` / `already_resolved` / `out_of_spec` / `needs_human`) and is **report-only** (`--post` throws). **WHY report-only:** closing from the LLM table would close epics on a merged slice PR (`#20732`). **already_resolved** is a **code gate** (not model trust): ≥1 closer merged, no OPEN/DRAFT, no related OPEN PR; unmerged CLOSED is abandoned; tracker = `epic`/`tracker`/`meta` or “Parent tracker” / coordination discussion. **WHY not “Project board” / leftover `- [ ]`:** those are contribute-template lines on ordinary bugs; treating them as trackers made resolved dead. The gate **only demotes** illegal `already_resolved` → `keep` (never invents resolved). Omitted LLM rows stay `needs_human` unless linkage shows in-flight work (OPEN closer or related OPEN PR) — then `keep`. GraphQL closer fetch **fail-closes** to empty lists. Related `#N` is one `getIssueOrPullSummaries` for the queue (**WHY:** N+1 per issue 524s the proxy). Single-issue mode uses **`getIssueCard`** (`issues.get`) so **closed** cards keep body/labels. Missing dial → all `needs_human`; omitted batch row → different why (not “no AGENTS.md”). Same 25-row / 524-split batches as desire. **Terminal** lists `already_resolved` first (glance-then-close); the markdown table is **`.issues-audit.md`** (**WHY:** pipe tables bury the close candidates). Files: `tools/review/issue-audit.ts`, `issue-resolved.ts`, `parse-issue-audit.ts`.
+
+**WHY plan-merges still exists:** Cluster **all** listed open PRs with no dial filter. **do-merges** comments then closes dupes (not **merge-exec**). Stale KEEP SHA skips the cluster.
 
 
 ### Catalog model advice (vendor API ids)

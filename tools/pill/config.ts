@@ -152,7 +152,7 @@ export function loadConfig(input: LoadConfigInput): PillConfig {
     llmProvider = explicitProvider;
   } else if (getEnv('ELIZACLOUD_API_KEY')) {
     llmProvider = 'elizacloud';
-  } else if (getEnv('ANTHROPIC_API_KEY')) {
+  } else if (getEnv('ANTHROPIC_AUTH_TOKEN') || getEnv('ANTHROPIC_API_KEY')) {
     llmProvider = 'anthropic';
   } else if (getEnv('OPENAI_API_KEY')) {
     llmProvider = 'openai';
@@ -248,7 +248,11 @@ export function loadConfig(input: LoadConfigInput): PillConfig {
   if (llmProvider === 'elizacloud') {
     config.elizacloudApiKey = getEnvOrThrow('ELIZACLOUD_API_KEY');
   } else if (llmProvider === 'anthropic') {
-    config.anthropicApiKey = getEnvOrThrow('ANTHROPIC_API_KEY');
+    const cred = getEnv('ANTHROPIC_AUTH_TOKEN') || getEnv('ANTHROPIC_API_KEY');
+    if (!cred) {
+      throw new Error('Missing ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY.');
+    }
+    config.anthropicApiKey = cred;
   } else if (llmProvider === 'openai') {
     config.openaiApiKey = getEnvOrThrow('OPENAI_API_KEY');
   } else if (llmProvider === 'openrouter') {
@@ -266,7 +270,7 @@ export function loadConfig(input: LoadConfigInput): PillConfig {
   }
 
   const otherEliza = getEnv('ELIZACLOUD_API_KEY');
-  const otherAnthropic = getEnv('ANTHROPIC_API_KEY');
+  const otherAnthropic = getEnv('ANTHROPIC_AUTH_TOKEN') || getEnv('ANTHROPIC_API_KEY');
   const otherOpenai = getEnv('OPENAI_API_KEY');
   const otherOpenrouter = getEnv('OPENROUTER_API_KEY');
   const otherNvidia = getNvidiaApiKeyFromEnv();

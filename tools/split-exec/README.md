@@ -18,11 +18,12 @@ Reads a `.split-plan.md` file (from **split-plan**), clones the repository at th
 - **Plan file:** Path to a `.split-plan.md` produced by split-plan (or edited by hand). The file must have YAML frontmatter with `source_pr`, `source_branch`, `target_branch`, and a **## Split** section with `### N. Title`, **New PR:** `branch-name`, optional **PR title:** or **Title:** (used for commit message and GitHub PR title — use repo-style e.g. `feat: add PRR workflow`), **Files:** (recommended) or **Commits:** for each split.
 - **Rewrite plan (optional):** When present (e.g. `.split-rewrite-plan.yaml` beside the group plan, or `--rewrite-plan <path>`), split-exec runs **ordered ops** per split (cherry-pick or commit-from-sha) on a **rebuild branch** (e.g. `feature/logging-rebuild`). When absent, split-exec does the **bare minimum**: one commit per split from **Files:** (or cherry-picks from **Commits:**).
 
-## Three-phase pipeline (optional)
+## Four-phase pipeline (optional)
 
 1. **Group plan** — Run **split-plan** (or edit by hand) to produce `.split-plan.md` with splits and **Files:** per split.
 2. **Rewrite plan** — Run **split-rewrite-plan** to analyze the repo and produce `.split-rewrite-plan.yaml` with ordered ops per split (so each split branch gets a linear history that only touches that split’s files). Requires a clone; use `-w .split-exec-workdir` to reuse the same workdir as split-exec if desired.
 3. **Execution** — Run **split-exec**; if a rewrite plan is present it executes those ops and pushes to **rebuild branches** (e.g. `newBranch-rebuild`). When satisfied, run with `--promote` to force-push each rebuild branch over the original branch.
+4. **Merge order** — Run **merge-plan** `<pr-url>` (writes `.merge-plan.md`), then **merge-exec**.
 
 **WHY rebuild branches:** Building clean history on a new branch (e.g. `feature/logging-rebuild`) keeps the original branch untouched until you verify the result. Only when you run with `--promote` does split-exec force-push rebuild to original.
 

@@ -13,8 +13,12 @@
 import { writeFileSync } from 'fs';
 import chalk from 'chalk';
 import { loadConfig } from '../../shared/config.js';
+import { bindGithubAuth } from '../../shared/github/resolve-token.js';
+import { GITHUB_AUTH_NEEDS } from '../../shared/github/app-permissions.js';
+import { parsePRUrl } from '../prr/github/types.js';
 import { initOutputLog, closeOutputLog, setVerbose, setPillEnabled, getOutputLogPath, getDebugLogDir } from '../../shared/logger.js';
 import { runPillAfterClosedLogs } from '../pill/after-close-logs.js';
+import { DEFAULT_SPLIT_PLAN_PATH } from '../pr-plan/types.js';
 import { createCLI, parseArgs, type SplitPlanParsedArgs } from './cli.js';
 import { runSplitPlan } from './run.js';
 
@@ -50,6 +54,13 @@ async function main(): Promise<void> {
   let config;
   try {
     config = loadConfig();
+    const { owner, repo } = parsePRUrl(parsed.prUrl);
+    await bindGithubAuth(config, {
+      owner,
+      repo,
+      needs: GITHUB_AUTH_NEEDS.repoRead,
+      toolLabel: 'split-plan',
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(chalk.red('Error:'), msg);
@@ -60,7 +71,7 @@ async function main(): Promise<void> {
   console.log(chalk.cyan('\nsplit-plan') + chalk.gray(' — PR decomposition planner\n'));
 
   // WHY default .split-plan.md: Plan is meant to be edited then fed to split-exec; file is primary, not stdout.
-  const outputPath = parsed.options.output ?? '.split-plan.md';
+  const outputPath = parsed.options.output ?? DEFAULT_SPLIT_PLAN_PATH;
 
   try {
     const content = await runSplitPlan(parsed.prUrl, config, parsed.options);

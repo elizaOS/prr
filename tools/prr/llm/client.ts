@@ -17,7 +17,7 @@
  * rates - LLMs tend toward "yes". Adversarial prompts ("find what's NOT fixed")
  * are more reliable.
  */
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import type { Config, LLMProvider } from '../../../shared/config.js';
 import { debug, warn, formatNumber } from '../../../shared/logger.js';
@@ -27,6 +27,7 @@ import {
   MAX_CONFLICT_SINGLE_SHOT_LLM_CHARS,
 } from '../../../shared/constants.js';
 import { createElizaCloudOpenAIClient } from '../../../shared/llm/elizacloud.js';
+import { createAnthropicClient, isCustomAnthropicGateway } from '../../../shared/llm/anthropic-gateway.js';
 import { createLmStudioOpenAIClient } from '../../../shared/llm/lmstudio.js';
 import { createNvidiaCloudOpenAIClient } from '../../../shared/llm/nvidiacloud.js';
 import { createOllamaOpenAIClient } from '../../../shared/llm/ollama.js';
@@ -98,6 +99,7 @@ export {
   fetchAvailableOpenRouterModels,
   getCheapModelForProvider,
   probeElizaCloudModel,
+  validateAnthropicKey,
   validateElizaCloudKey,
   validateLmStudioReachable,
   validateNvidiaCloudKey,
@@ -117,7 +119,7 @@ export {
 } from './error-helpers.js';
 
 export type { BatchCheckResult, CompleteOptions, LLMResponse } from './llm-client-types.js';
-export { filterAttemptHistoryToBatch } from './llm-client-types.js';
+export { EmptyLlmBodyError, filterAttemptHistoryToBatch } from './llm-client-types.js';
 
 export class LLMClient {
   /** Cap noisy per-batch final-audit truncation debug (output.log: dozens of identical lines per run). */
@@ -131,6 +133,8 @@ export class LLMClient {
   /** When set (PRR_FINAL_AUDIT_MODEL), adversarial final-audit uses this model (Cycle 65). */
   private finalAuditModel?: string;
   private anthropic?: Anthropic;
+  /** Credential for Messages API (Bearer on custom origins). */
+  private anthropicToken?: string;
   private openai?: OpenAI;
   private thinkingBudget?: number;
   /** Masked API key hint for ElizaCloud 401 error messages (never the actual key). */
@@ -161,9 +165,10 @@ export class LLMClient {
     this.thinkingBudget = config.anthropicThinkingBudget;
 
     if (this.provider === 'anthropic') {
-      this.anthropic = new Anthropic({
-        apiKey: config.anthropicApiKey,
-      });
+      this.anthropicToken = config.anthropicApiKey;
+      if (!isCustomAnthropicGateway()) {
+        this.anthropic = createAnthropicClient(config.anthropicApiKey!);
+      }
       if (this.thinkingBudget) {
         debug(`Extended thinking enabled with budget: ${this.thinkingBudget} tokens`);
       }
@@ -198,6 +203,7 @@ export class LLMClient {
       model: this.model,
       thinkingBudget: this.thinkingBudget,
       anthropic: this.anthropic,
+      anthropicToken: this.anthropicToken,
       openai: this.openai,
       elizacloudKeyHint: this.elizacloudKeyHint,
       runAbortSignal: this.runAbortSignal,

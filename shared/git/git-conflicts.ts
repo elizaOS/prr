@@ -19,6 +19,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { debug, formatNumber } from '../logger.js';
 import { redactUrlCredentials } from './redact-url.js';
+import { buildHttpsGitAuthUrl } from './git-push-auth-url.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -122,7 +123,8 @@ export async function fetchRemoteBranch(
     const remoteUrl = execFileSync('git', ['remote', 'get-url', remote], { cwd: workdir, encoding: 'utf8' }).trim();
     const hasTokenInUrl = remoteUrl.includes('@') && remoteUrl.startsWith('https://');
     if (safeForRefspec && !hasTokenInUrl && options?.githubToken && remoteUrl.startsWith('https://')) {
-      const authUrl = remoteUrl.replace('https://', `https://${options.githubToken}@`);
+      const authUrl = buildHttpsGitAuthUrl(remoteUrl, options.githubToken);
+      // WHY x-access-token: same as clone/push — ghs_ cannot be URL username-only.
       // WHY refspec: fetch <url> <refspec> updates refs/remotes/<remote>/<branch> so merge-base and status stay correct.
       args = ['fetch', authUrl, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`];
       debug('Fetch with one-shot auth URL', { remote, branch });

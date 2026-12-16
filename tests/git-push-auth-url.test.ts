@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildHttpsGitAuthUrl,
   buildHttpsPushUrlWithToken,
   httpsRemoteHasUserinfo,
   stripHttpsUserinfo,
@@ -54,5 +55,12 @@ describe('buildHttpsPushUrlWithToken', () => {
     expect(out).toContain('x-access-token:');
     const u = new URL(out);
     expect(decodeURIComponent(u.password)).toBe('tok:en@x');
+  });
+});
+
+describe('buildHttpsGitAuthUrl', () => {
+  it('strips old userinfo then uses x-access-token (ghs_)', () => {
+    const out = buildHttpsGitAuthUrl('https://oldtok@github.com/org/repo.git', 'ghs_xyz');
+    expect(out).toBe('https://x-access-token:ghs_xyz@github.com/org/repo.git');
   });
 });

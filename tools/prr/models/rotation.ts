@@ -18,6 +18,7 @@ import * as Rotation from '../state/state-rotation.js';
 import * as Bailout from '../state/state-bailout.js';
 import type { CLIOptions } from '../cli.js';
 import { type Config, getNvidiaApiKeyFromEnv } from '../../../shared/config.js';
+import { getAnthropicRotationFallbackModels } from '../../../shared/llm/anthropic-gateway.js';
 import { warn, debug, formatNumber } from '../../../shared/logger.js';
 import {
   DEFAULT_ELIZACLOUD_MODEL,
@@ -929,7 +930,7 @@ export async function validateAndFilterModels(
     } else if (runner.provider === 'anthropic') {
       runner.supportedModels = anthropicModels.size > 0
         ? buildRotationFromAnthropicSet(anthropicModels)
-        : ['claude-sonnet-4-5-20250929', 'claude-haiku-4-5-20251001']; // fallback when API list fails
+        : getAnthropicRotationFallbackModels(configuredModel);
       debug(`llm-api (anthropic): built rotation from API (${runner.supportedModels.length} models)`);
     } else if (runner.provider === 'openrouter') {
       runner.supportedModels = openrouterModels.size > 0

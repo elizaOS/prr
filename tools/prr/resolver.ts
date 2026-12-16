@@ -13,11 +13,11 @@ import { existsSync } from 'fs';
 import ora from 'ora';
 import { join } from 'path';
 import type { Config } from '../../shared/config.js';
+import { githubApiForConfig, type GitHubAPI } from './github/api.js';
 import type { CLIOptions } from './cli.js';
 import type { ReviewComment, PRInfo, BotResponseTiming, PRStatus } from './github/types.js';
 import type { UnresolvedIssue } from './analyzer/types.js';
 import type { Runner } from '../../shared/runners/types.js';
-import { GitHubAPI } from './github/api.js';
 import { parsePRUrl } from './github/types.js';
 import { LLMClient, type ModelRecommendationContext } from './llm/client.js';
 import type { DismissedIssue } from './state/types.js';
@@ -81,7 +81,7 @@ export class PRResolver {
   constructor(config: Config, options: CLIOptions) {
     this.config = config;
     this.options = options;
-    this.github = new GitHubAPI(config.githubToken);
+    this.github = githubApiForConfig(config);
     this.llm = new LLMClient(config);
   }
   private getRotationContext(): Rotation.RotationContext {

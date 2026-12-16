@@ -15,6 +15,6 @@
     "declarationMap": true,
     "sourceMap": true
   },
-  "include": ["shared/**/*", "tools/prr/**/*", "tools/pill/**/*", "tools/split-plan/**/*", "tools/split-exec/**/*", "tools/split-rewrite-plan/**/*", "tools/story/**/*", "tools/contributor-sheet/**/*", "tools/model-catalog/**/*", "types/**/*"],
+  "include": ["shared/**/*", "tools/prr/**/*", "tools/pill/**/*", "tools/pr-plan/**/*", "tools/split-plan/**/*", "tools/split-exec/**/*", "tools/merge-exec/**/*", "tools/merge-plan/**/*", "tools/plan-merges/**/*", "tools/do-merges/**/*", "tools/split-rewrite-plan/**/*", "tools/story/**/*", "tools/review/**/*", "tools/contributor-sheet/**/*", "tools/model-catalog/**/*", "types/**/*"],
   "exclude": ["node_modules", "dist"]
 }

@@ -11,6 +11,7 @@ import chalk from 'chalk';
 import type { Ora } from 'ora';
 import type { SimpleGit } from 'simple-git';
 import type { Config } from '../../../shared/config.js';
+import { ensureFreshGithubToken } from '../../../shared/github/resolve-token.js';
 import type { CLIOptions } from '../cli.js';
 import type { ReviewComment, PRInfo } from '../github/types.js';
 import { applyFreshPrInfoFromRest, githubPrSaysNotMergeable } from '../github/pr-mergeable.js';
@@ -210,6 +211,8 @@ export async function executePushIteration(
     notifyThreadWorking,
   } = callbacks;
   const { llm, options, config, spinner } = services;
+
+  await ensureFreshGithubToken(config, { owner, repo });
 
   function envExitOnUnmergeable(): boolean {
     const v = process.env.PRR_EXIT_ON_UNMERGEABLE?.trim().toLowerCase();

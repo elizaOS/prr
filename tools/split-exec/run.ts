@@ -9,12 +9,15 @@ import { existsSync } from 'fs';
 import ora, { type Ora } from 'ora';
 import { join } from 'path';
 import type { Config } from '../../shared/config.js';
+import { bindGithubAuth } from '../../shared/github/resolve-token.js';
+import { GITHUB_AUTH_NEEDS } from '../../shared/github/app-permissions.js';
 import type { SplitExecOptions } from './cli.js';
 import { parsePlanFile, type ParsedPlan, type ParsedSplit } from './parse-plan.js';
 import { parseRewritePlanFile, resolveRewritePlanPath, type RewritePlan, type RewritePlanOp } from './rewrite-plan.js';
-import { GitHubAPI } from '../prr/github/api.js';
+import { githubApiForConfig, type GitHubAPI } from '../prr/github/api.js';
 import { cloneOrUpdate } from '../../shared/git/git-clone-index.js';
 import { pushWithRetry } from '../../shared/git/git-push.js';
+import { buildHttpsGitAuthUrl } from '../../shared/git/git-push-auth-url.js';
 import type { SimpleGit } from 'simple-git';
 import { debug, formatNumber } from '../../shared/logger.js';
 
@@ -36,7 +39,8 @@ function ensureTargetBranchExistsOnRemote(
   githubToken: string | undefined
 ): void {
   const authUrl = githubToken && cloneUrl.startsWith('https://')
-    ? cloneUrl.replace('https://', `https://${githubToken}@`)
+    // WHY x-access-token: ghs_ as URL username makes git prompt for a password.
+    ? buildHttpsGitAuthUrl(cloneUrl, githubToken)
     : cloneUrl;
   try {
     const out = execFileSync('git', ['ls-remote', '--heads', authUrl, `refs/heads/${targetBranch}`], {
@@ -81,9 +85,16 @@ export async function runSplitExec(
     }
   }
 
+  await bindGithubAuth(config, {
+    owner: plan.owner,
+    repo: plan.repo,
+    needs: options.dryRun ? GITHUB_AUTH_NEEDS.splitExecDry : GITHUB_AUTH_NEEDS.splitExec,
+    toolLabel: 'split-exec',
+  });
+
   const cloneUrl = `https://github.com/${plan.owner}/${plan.repo}.git`;
   const workdir = options.workdir ?? join(process.cwd(), '.split-exec-workdir');
-  const github = new GitHubAPI(config.githubToken);
+  const github = githubApiForConfig(config);
 
   if (!options.dryRun && config.githubToken) {
     spinner.start('Checking GitHub token...');

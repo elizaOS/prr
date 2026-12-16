@@ -224,7 +224,7 @@ export async function enrichPrRowsWithConversations(
       return { number: r.number, details, ok: true as const };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      warn(`PR #${formatNumber(r.number)} detail fetch failed: ${msg}`);
+      warn(`PR #${r.number} detail fetch failed: ${msg}`);
       return { number: r.number, details: undefined, ok: false as const };
     }
   });

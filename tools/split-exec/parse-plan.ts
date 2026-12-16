@@ -13,6 +13,11 @@ export interface ParsedPlan {
   sourceBranch: string;
   targetBranch: string;
   splits: ParsedSplit[];
+  /**
+   * Raw items from ## Merge order (numbered lines). Empty when the section is missing.
+   * WHY: merge-exec uses this so dependent splits land first; split-exec still runs in split-section order.
+   */
+  mergeOrder: string[];
 }
 
 export interface ParsedSplit {
@@ -185,7 +190,26 @@ export function parsePlanFile(planPath: string): ParsedPlan {
     sourceBranch,
     targetBranch,
     splits,
+    mergeOrder: parseMergeOrderItems(body),
   };
+}
+
+/**
+ * Parse numbered lines under ## Merge order.
+ * WHY forgiving: LLMs write "1. Split 1 — …", "1. `feat/foo`", or the split title.
+ */
+export function parseMergeOrderItems(body: string): string[] {
+  const idx = body.search(/^##\s+Merge order\s*$/im);
+  if (idx < 0) return [];
+  const rest = body.slice(idx);
+  const nextH2 = rest.search(/\n##\s+(?!Merge order)/i);
+  const section = nextH2 >= 0 ? rest.slice(0, nextH2) : rest;
+  const items: string[] = [];
+  for (const line of section.split('\n')) {
+    const m = line.match(/^\s*\d+\.\s+(.+)$/);
+    if (m) items.push(m[1].trim());
+  }
+  return items;
 }
 
 /**

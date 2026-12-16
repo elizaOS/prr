@@ -7,6 +7,7 @@ import ora from 'ora';
 import { writeFileSync } from 'fs';
 import { Octokit } from '@octokit/rest';
 import type { Config } from '../../shared/config.js';
+import { liveGithubToken } from '../../shared/github/resolve-token.js';
 import { debug, formatNumber } from '../../shared/logger.js';
 import { LLMClient } from '../prr/llm/client.js';
 import { fetchAuthorPrs } from './fetch-prs.js';
@@ -105,7 +106,13 @@ export async function runContributorSheet(
   config: Config,
   options: ContributorSheetOptions
 ): Promise<string> {
-  const octokit = new Octokit({ auth: config.githubToken });
+  const octokit = new Octokit({ auth: liveGithubToken(config)() });
+  octokit.hook?.wrap?.('request', async (request, options) => {
+    // WHY remint: this Octokit is not githubApiForConfig; ghs_ still expires ~1h.
+    await config.refreshGithubAppToken?.();
+    const headers = { ...options.headers, authorization: `token ${liveGithubToken(config)()}` };
+    return request({ ...options, headers });
+  });
   const spinner = ora(`Fetching PR list for ${author} in ${owner}/${repo}…`).start();
   let fetchResult;
   try {

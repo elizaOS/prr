@@ -15,6 +15,7 @@ import { debug } from '../logger.js';
 import { DEFAULT_CLONE_TIMEOUT_MS } from '../constants.js';
 import { cleanupGitState } from './git-merge.js';
 import { ensureForkBaseRemote, fetchRemoteBranch } from './git-conflicts.js';
+import { buildHttpsGitAuthUrl } from './git-push-auth-url.js';
 
 /** Normalize clone URL for comparison: strip credentials and trailing .git so same repo matches. */
 function normalizeCloneUrl(url: string): string {
@@ -262,10 +263,10 @@ export async function cloneOrUpdate(
   githubToken?: string,
   options?: CloneOptions
 ): Promise<GitOperations> {
-  // Inject token into clone URL for authentication
+  // Inject token as x-access-token:token (WHY: ghs_ as URL username prompts for a password).
   let authUrl = cloneUrl;
   if (githubToken && cloneUrl.startsWith('https://')) {
-    authUrl = cloneUrl.replace('https://', `https://${githubToken}@`);
+    authUrl = buildHttpsGitAuthUrl(cloneUrl, githubToken);
   }
 
   const gitDir = join(workdir, '.git');

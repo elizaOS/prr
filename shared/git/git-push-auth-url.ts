@@ -1,6 +1,6 @@
 /**
- * Pure helpers for building one-shot HTTPS push URLs with a GitHub token.
- * Used by git-push.ts; covered by tests/git-push-auth-url.test.ts.
+ * Pure helpers for one-shot HTTPS git URLs with a GitHub token.
+ * Used by git-push, clone, fetch, and split-exec ls-remote.
  */
 
 /** Remove embedded credentials from an HTTPS URL so we can attach a fresh token. */
@@ -39,4 +39,11 @@ export function buildHttpsPushUrlWithToken(cleanHttpsUrl: string, token: string)
   u.username = 'x-access-token';
   u.password = token;
   return u.href;
+}
+
+/** Clone / fetch / ls-remote HTTPS URL with GitHub token (same as push).
+ * WHY strip then rebuild: origin may already have stale userinfo; ghs_ still needs x-access-token.
+ */
+export function buildHttpsGitAuthUrl(httpsUrl: string, token: string): string {
+  return buildHttpsPushUrlWithToken(stripHttpsUserinfo(httpsUrl), token);
 }
