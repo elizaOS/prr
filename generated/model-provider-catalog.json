@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fetchedAtIso": "2026-12-14T06:19:49.659Z",
+  "fetchedAtIso": "2026-12-21T06:15:23.847Z",
   "recommendedRefreshDays": 7,
   "sources": [
     {
@@ -15,7 +15,7 @@
       "url": "https://developers.openai.com/api/docs/models/all",
       "ok": true,
       "httpStatus": 200,
-      "idCount": 133
+      "idCount": 135
     }
   ],
   "providers": {
@@ -59,6 +59,7 @@
         "chatgpt-4o-latest",
         "chatgpt-api-credits",
         "chatgpt-docs",
+        "chatgpt-for-work",
         "chatgpt-image-latest",
         "chatgpt-plugin",
         "chatgpt-preview",
@@ -154,6 +155,7 @@
         "gpt-live",
         "gpt-live-1",
         "gpt-live-1.1",
+        "gpt-live-1.2",
         "gpt-live-transcribe",
         "gpt-live-with-audio-understanding",
         "gpt-oss-120b",
@@ -197,6 +199,7 @@
       "chatgpt4olatest": "chatgpt-4o-latest",
       "chatgptapicredits": "chatgpt-api-credits",
       "chatgptdocs": "chatgpt-docs",
+      "chatgptforwork": "chatgpt-for-work",
       "chatgptimagelatest": "chatgpt-image-latest",
       "chatgptplugin": "chatgpt-plugin",
       "chatgptpreview": "chatgpt-preview",
@@ -292,6 +295,7 @@
       "gptlive": "gpt-live",
       "gptlive1": "gpt-live-1",
       "gptlive1.1": "gpt-live-1.1",
+      "gptlive1.2": "gpt-live-1.2",
       "gptlivetranscribe": "gpt-live-transcribe",
       "gptlivewithaudiounderstanding": "gpt-live-with-audio-understanding",
       "gptoss120b": "gpt-oss-120b",
